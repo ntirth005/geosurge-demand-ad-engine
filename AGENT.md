@@ -8,9 +8,9 @@
 
 * **Active Stage:** `Stage 1 — Infrastructure, Shared Contracts & Streaming Ingestion`
 * **Next Micro-Step to Execute:** `Step 1.1 — Repository Bootstrap, Shared Schemas & 30 Indian Metro Pin Codes`
-* **Last Completed Step:** `Step 0.2 — Applied Decisions 1A, 2A, 3, and 5A`
-* **Active Blockers:** `1 open design decision remaining before Step 1.1 (#4 Cloud-Lite Path B; see Section 5)`
-* **Target Deployment Mode:** `Local Single-Node (16 GB Docker Profiles)`
+* **Last Completed Step:** `Step 0.4 — Commercial Core Features (#1 Supply Circuit Breaker, #2 SKU Routing, #3 Cold-Start & POS Connectors, #5 Graduated Autonomy)`
+* **Active Blockers:** `None — all architectural, deployment & commercial-core contracts locked; ready for Step 1.1`
+* **Target Deployment Mode:** `Local Single-Node (16 GB Docker Profiles) → Cloud Path A / B / C`
 
 ---
 
@@ -78,6 +78,8 @@
 | 2026-11-25 | Step 0.0 | Architect | Finalized GeoSurge (`geosurge-demand-ad-engine`) 10-file design suite with Option B folders and verified Nov 2026 versions (Kafka 4.4.0, Spark 4.1.4, Iceberg 1.12.0, Airflow 3.4.0, Streamlit 1.67.0). | Replaced archived MinIO with SeaweedFS S3; eliminated Spark multi-stream watermark deadlocks via 3-job Medallion split. |
 | 2026-11-26 | Step 0.1 | Audit / Agent | Applied unambiguous architecture, schema, API, ML, and ClickHouse fixes across `README.md`, `HANDOFF.md`, `AGENT.md`, and `docs/01`–`07`. | Fixed `apache/spark:4.1.4-java17-python3` tag, sunsetted Google Ads `v18`→`v26`, Airflow 3 `dag-processor`, ClickHouse `SummingMergeTree` double-counting & view split, Spark `S3FileIO` region/creds, 168h Silver read lookback, Postgres `idempotency_key` & row-lock hold, pin-level Welch's t-test, interventional SHAP & de-boosted retraining, and cross-doc path/API alignment. |
 | 2026-11-26 | Step 0.2 | User / Agent | Applied user-selected design decisions **1A**, **2A**, **3**, and **5A** across docs. | **1A:** Pruned `orders_lag_1h`, `orders_rolling_mean_24h`, and `precip_prob_next_3h` to a clean 30-feature matrix + stored 48h Open-Meteo weather/AQI forecasts (`is_forecast`) in `bronze.weather_raw` for 24h horizon scoring. **2A:** Added `dags/Dockerfile` (`DockerOperator` → `spark-runner` via `docker.sock` + local ML tasks). **3:** Switched daily spend cap to hourly accrual × `platform_count` with `daily_cap_inr = 2500.00` incremental cap (`last_billed_hour_utc` idempotency + cap-triggered `BOOST_RESET`) and calibrated ad elasticity `0.18 → 0.30` (`+20.8%` at `2.0x`) + storm-burst backfill/demo support. **5A:** Locked `active_multiplier` during `BOOST_ACTIVE` until `COOLDOWN`. |
+| 2026-11-26 | Step 0.3 | Deployability Audit / Agent | Hardened production deployability across `docs/01`, `02`, `04`, `05`, `06`, `HANDOFF.md`, `README.md`, and resolved Decision #4 (Cloud-Lite Path B). | Fixed Postgres `CREATE DATABASE IF NOT EXISTS` syntax trap (`00_create_databases.sh`), `sandbox_processed_webhooks` FK race (atomic upsert + 60-campaign seed), `PENDING` webhook crash recovery (30s Transactional Outbox Sweeper), Welch's t-test `NaN` JSON guard, `X-API-Key` write auth + rate limits + fail-fast prod secret validation, Alembic migrations, `ANALYTICS_BACKEND=postgres` + `DEPLOYMENT_MODE=cloud_lite` health contract, Prometheus `/metrics` + alerting webhook, canonical `.env.example` matrix, CI/CD, backup runbook, and Path C commercial scale-out blueprint. |
+| 2026-11-26 | Step 0.4 | User / Agent | Added commercial-core industry features **#1, #2, #3, and #5** across `docs/01`–`06`, `HANDOFF.md`, and `README.md` (deferring **#4** Retail-Media/WhatsApp and **#6** Multi-Tenancy/Zero-Sum Reallocation to Future Scope). | **#1 Supply Circuit Breaker:** Added dark-store utilization (`>= 85%`) & rider ETA (`> 35 min`) suppression/reset + `TREATMENT`-only `spillover_pin_codes`. **#2 Driver-to-SKU Routing:** Added `primary_driver_category` (`RAIN`/`HEAT`/`AQI`/`EVENT`), `driver_filter`, and `target_sku_theme` routing in Meta/Google adapters & Sandbox. **#3 Cold-Start & POS Connectors:** Added `shared/pos_adapters.py` (`native`/`shopify`/`petpooja`/`urbanpiper`), `POST /api/v1/ingest/{orders,store-capacity}`, and `< 14`-day `cold_start_prior_v1` fallback scorer. **#5 Graduated Autonomy:** Added `execution_mode` (`SHADOW`, `APPROVAL_REQUIRED`, `AUTONOMOUS`), `pending_boost_approvals` table, TTL expiry sweeper, and `GET/POST /api/v1/approvals` + Slack/WhatsApp webhook notification. |
 
 ### Audit Edit Changelog (2026-11-26 — Step 0.1)
 * **`AGENT.md`:** Fixed Guardrail #6 Spark image tag (`-python3`) so PySpark has Python 3; logged audit changes and remaining decision #4 below.
@@ -89,16 +91,14 @@
 * **`docs/05_FRONTEND_AND_OBSERVABILITY.md`:** Switched View 2 button to `POST /api/v1/rules/evaluate` (avoiding `/internal/*` secret exposure); updated Google Ads `v26`; fixed `BaselineGMV_p` scaling by $H_p$ hours and changed Welch's $t$-test to pin-level means ($\bar{r}_p$) instead of correlated pin-hours; updated `/api/v1/system/health` lag probe to read Spark S3 checkpoints instead of Kafka consumer groups.
 * **`docs/06_MILESTONES_AND_DEPLOYMENT.md` & `docs/07_OPTIONAL_TYPESCRIPT_SAAS_UI.md`:** Updated Spark `-python3` tag, root `context: .` Docker builds, SeaweedFS IAM/port notes, `iceberg_meta` + 30-pin seed, `backfill.py` populating Silver + Gold, Airflow 3 `dag-processor` + `db migrate`, Google Ads `v26`, Step 4.3 dual RAM measurements, 3-Laptop LAN wiring, Caddy `/api/*` routing, and Doc 7 OpenAPI alignment.
 
-### Decision-Resolution Changelog (2026-11-26 — Step 0.2)
+### Decision-Resolution Changelog (2026-11-26 — Step 0.2 & Step 0.3)
 * **1A (`README.md`, `HANDOFF.md`, `AGENT.md`, `docs/02`, `docs/03`, `docs/06`):** Pruned `orders_lag_1h`, `orders_rolling_mean_24h`, and `precip_prob_next_3h` to a 30-feature horizon-safe matrix (`orders_lag_24h`, `orders_lag_168h`), and updated `weather.raw.hourly` + `bronze.weather_raw` with `is_forecast` + `forecast_issued_at_utc` so 48h Open-Meteo weather/AQI forecasts feed `score.py --horizon-hours 24` without `/v1/archive` skew or storm-lag leakage.
 * **2A (`docs/01`, `docs/03`, `docs/06`):** Added `dags/Dockerfile` (Python ML deps + `apache-airflow-providers-docker`) running Spark Medallion/compaction jobs via `DockerOperator` against `spark-runner` (`/var/run/docker.sock`) while running `forecasting/train.py` & `score.py` directly in Airflow tasks.
 * **3 (`docs/02`, `docs/03`, `docs/04`, `docs/06`):** Updated `daily_cap_inr` to `2500.00` (max daily incremental boost spend IST), added `last_billed_hour_utc` to `pin_code_state`, accrued `(daily_base_budget_inr / 24) * (mult - 1.0) * platform_count` hourly while `BOOST_ACTIVE` (forcing `COOLDOWN` on cap breach), increased ad conversion elasticity from `0.18` to `0.30` (`+20.8%` at `2.0x`), and added multi-pin storm-burst support in `backfill.py` & `simulate_mumbai_monsoon.py --cohort-burst`.
 * **5A (`docs/04`):** Locked `active_multiplier` during `BOOST_ACTIVE` until `COOLDOWN` (no mid-boost `BOOST_UPDATE` webhooks).
+* **#4 Resolved + Production Deployability Hardening (`docs/01`, `02`, `04`, `05`, `06`, `HANDOFF.md`, `README.md`):** Formally specified `DEPLOYMENT_MODE=full|cloud_lite`, `ANALYTICS_BACKEND=clickhouse|postgres` (`engine/db/analytics_repo.py` + `infra/postgres/02_cloud_lite_olap.sql`), `CLOUD_LITE_EMBED_SANDBOX=true`, `WEBHOOK_TARGET_MODE=sandbox|live`, `00_create_databases.sh`, Alembic migrations, 30s Transactional Outbox Sweeper, `X-API-Key` write auth + rate limits + fail-fast prod secrets, Prometheus `/metrics` + alerting webhook, canonical `.env.example` matrix, CI/CD, backup runbook, and Path C commercial scale-out blueprint.
 
-**Pending User Decision (Confirm Before Step 1.1):**
-* **#4 — Cloud-Lite Path B (`docs/06`, `docs/04`):**
-  * **Option A (Recommended):** Keep **Path A** (Student Cloud VM + Caddy) as the live full stack, and simplify **Path B** to a pre-scored Postgres demo snapshot (committing/attaching `.joblib` for GitHub Actions `cloud_lite_seed.py` without loading ML inside Render's 512 MB tier).
-  * **Option B:** Formally add Postgres analytical fallback tables, `ANALYTICS_BACKEND` switching, `CLOUD_LITE_EMBED_SANDBOX`, and Cloud-Lite degraded health status into `docs/04`.
+**Pending User Decision:** `None — all pre-Step 1.1 blockers resolved.`
 
 ---
 

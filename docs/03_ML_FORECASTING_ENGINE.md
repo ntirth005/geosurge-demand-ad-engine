@@ -102,15 +102,23 @@ A raw prediction of `240 orders/hr` means nothing without knowing whether `235` 
    $$w_{\text{vol}} = \min\left(1.0,\ \frac{\hat{y}_{\text{actual}}}{60.0}\right), \qquad \text{spike\_score} = \text{clip}\left(100 \cdot \frac{\max(0,\ \text{exogenous\_lift\_pct})}{55.0} \cdot w_{\text{vol}},\ 0,\ 100\right)$$
 5. **Recommended Ad Budget Multiplier (`1.0x` to `2.5x`):**
    $$\text{recommended\_multiplier} = \begin{cases} 1.00 & \text{if } \text{spike\_score} < 50 \\ \text{round}\left(1.0 + 1.5 \cdot \frac{\text{spike\_score} - 50}{50},\ 2\right) & \text{if } \text{spike\_score} \ge 50 \end{cases}$$
-6. **SHAP Driver Explainability (`top_drivers_json`):**
-   Uses interventional `shap.TreeExplainer(model, data=X_neutral, feature_perturbation="interventional")` on exogenous feature columns so attributions explain lift directly against the counterfactual neutral baseline $X_{\text{neutral}}$ (reconciling to $\hat{y}_{\text{actual}} - \hat{y}_{\text{base}}$) rather than the global training mean:
+6. **SHAP Driver Explainability (`top_drivers_json` & `primary_driver_category`):**
+   Uses interventional `shap.TreeExplainer(model, data=X_neutral, feature_perturbation="interventional")` on exogenous feature columns so attributions explain lift directly against the counterfactual neutral baseline $X_{\text{neutral}}$ (reconciling to $\hat{y}_{\text{actual}} - \hat{y}_{\text{base}}$) rather than the global training mean. In addition to human-readable `primary_driver`, `score.py` aggregates positive SHAP impacts by exogenous driver group to emit a normalized `primary_driver_category` (`RAIN`, `HEAT`, `AQI`, `EVENT`, or `NONE` if `spike_score < 20`) consumed by the Weather-to-SKU Creative Router in `engine/`:
    ```json
    [
-     {"driver": "Heavy Rainfall (18.6 mm/hr)", "feature": "precip_mm", "impact_orders": 48.2},
-     {"driver": "3h Rain Accumulation (34.1 mm)", "feature": "precip_rolling_3h", "impact_orders": 16.5},
-     {"driver": "IPL Evening Match", "feature": "event_intensity", "impact_orders": 11.4}
+     {"driver": "Heavy Rainfall (18.6 mm/hr)", "feature": "precip_mm", "category": "RAIN", "impact_orders": 48.2},
+     {"driver": "3h Rain Accumulation (34.1 mm)", "feature": "precip_rolling_3h", "category": "RAIN", "impact_orders": 16.5},
+     {"driver": "IPL Evening Match", "feature": "event_intensity", "category": "EVENT", "impact_orders": 11.4}
    ]
    ```
+
+### 3.4.1 Zero-POS Cold-Start Prior Mode (`COLD_START_MIN_HISTORY_DAYS = 14`)
+To allow new customers or newly added pin codes to launch immediately without waiting 90 days for historical POS logs:
+* Before running LightGBM inference for a pin code $p$, `forecasting/score.py` checks observed non-null history depth in `silver.spatiotemporal_hourly`.
+* **If history `< 14` days (`scoring_mode = "COLD_START_PRIOR"`, `model_version = "cold_start_prior_v1"`):**
+  * Evaluates the deterministic exogenous lift curves in `shared/causal_demand.py` ($M_{\text{rain}}, M_{\text{heat}}, M_{\text{aqi}}, M_{\text{event}}$) directly against live/forecast weather, AQI, and local events (`exogenous_lift_pct = (M_rain * M_heat * M_aqi * M_event - 1.0) * 100`).
+  * Applies the exact same volume-damped `0–100` `spike_score` formula, `recommended_multiplier`, and analytic per-factor driver attributions (`top_drivers_json` + `primary_driver_category`), so downstream hysteresis, SKU routing, and dashboards operate identically on Day 1.
+* **Automatic Handoff:** Once a pin accumulates `>= 14` days of observed POS data and a trained LightGBM artifact exists, `score.py` automatically transitions that pin to `scoring_mode = "LGBM"` on the next scoring cycle.
 
 ---
 

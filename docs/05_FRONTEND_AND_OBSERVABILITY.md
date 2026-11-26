@@ -13,7 +13,7 @@ Per **Guardrail #9**, `dashboard/` is a pure HTTP client of `engine:8000` (`API_
 ```text
 dashboard/
 ├── app.py                 # Navigation router, global city/auto-refresh sidebar, theme config
-├── api_client.py          # Typed httpx wrapper calling FastAPI /api/v1/* + /sandbox/* proxy
+├── api_client.py          # Typed httpx wrapper calling FastAPI /api/v1/* (injects server-side X-API-Key on writes)
 ├── views/
 │   ├── geo_heatmap.py     # View 1: Live Indian Metro Geo-Heatmap + SHAP Driver Drilldown
 │   ├── rule_builder.py    # View 2: Hysteresis Rule Configurator & Live State Matrix
@@ -35,23 +35,24 @@ dashboard/
 ### View 1: Live Demand Geo-Heatmap & SHAP Explainability (`views/geo_heatmap.py`)
 * **Endpoints:** `GET /api/v1/geo/heatmap?city_id=...` & `GET /api/v1/spikes/live?city_id=...`
 * **Visual Elements:**
-  1. Interactive **PyDeck / MapLibre bubble map** across all 30 Indian metro pin codes colored by `spike_score` (emerald `< 50`, amber `50–74`, crimson `>= 75`) with ring border distinguishing `TREATMENT` vs `CONTROL`.
-  2. Clickable pin-code selector opening a **SHAP Driver Waterfall / Horizontal Bar Chart** rendered from `top_drivers_json` (e.g., `+48.2 orders from Heavy Rainfall 18.6 mm/hr`, `+16.5 orders from 3h Accumulation`).
-  3. Live 15-minute hot POS velocity counter (`hot_orders_15m`) alongside current hysteresis badge (`IDLE`, `BOOST_ACTIVE 1.85x`, `COOLDOWN`).
+  1. Interactive **PyDeck / MapLibre bubble map** across all 30 Indian metro pin codes colored by `spike_score` (emerald `< 50`, amber `50–74`, crimson `>= 75`) with ring border distinguishing `TREATMENT` vs `CONTROL` and dark-store overload indicator when `live_capacity_utilization_pct >= 85%` or `is_store_unserviceable`.
+  2. Clickable pin-code selector opening a **SHAP Driver Waterfall / Horizontal Bar Chart** rendered from `top_drivers_json` alongside the normalized `primary_driver_category` (`RAIN`/`HEAT`/`AQI`/`EVENT`) and `scoring_mode` (`LGBM` vs `COLD_START_PRIOR`).
+  3. Live 15-minute hot POS velocity counter (`hot_orders_15m`), dark-store capacity utilization % & rider ETA readout, and current hysteresis status (`IDLE`, `BOOST_ACTIVE 1.85x · HOT_BEVERAGES_RAINWEAR`, `COOLDOWN`).
 
-### View 2: Hysteresis Rule Configurator (`views/rule_builder.py`)
-* **Endpoints:** `GET /api/v1/rules`, `POST /api/v1/rules`, `PATCH /api/v1/rules/{rule_id}`, `DELETE /api/v1/rules/{rule_id}`
+### View 2: Hysteresis Rule Configurator & Approval Queue (`views/rule_builder.py`)
+* **Endpoints:** `GET /api/v1/rules`, `POST /api/v1/rules`, `PATCH /api/v1/rules/{rule_id}`, `DELETE /api/v1/rules/{rule_id}`, `POST /api/v1/rules/evaluate`, `GET /api/v1/approvals`, `POST /api/v1/approvals/{approval_id}/decision`
 * **Visual Elements:**
-  1. Validated rule-creation form enforcing client- and server-side hysteresis gap (`reset_threshold <= trigger_threshold - 10`), platform selector (`META`, `GOOGLE`, `BOTH`), cooldown slider (`15–360 min`), and `max_multiplier` (`1.05x–2.50x`).
+  1. Validated rule-creation form enforcing client- and server-side hysteresis gap (`reset_threshold <= trigger_threshold - 10`), platform selector (`META`, `GOOGLE`, `BOTH`), **Driver Filter** (`ANY`, `RAIN`, `HEAT`, `AQI`, `EVENT`), **Target SKU/Creative Theme** (e.g. `HOT_BEVERAGES_RAINWEAR`, `COLD_DRINKS_SUMMER`, `AIR_CARE_INDOOR`), **Execution Mode** (`SHADOW`, `APPROVAL_REQUIRED`, `AUTONOMOUS`) + `approval_ttl_minutes`, cooldown slider (`15–360 min`), and `max_multiplier` (`1.05x–2.50x`).
   2. Visual **Hysteresis Band Diagram** illustrating the deadband between Trigger and Reset thresholds so evaluators immediately understand how GeoSurge prevents bid flapping.
-  3. One-click **"Evaluate Rules Now"** button calling `POST /api/v1/rules/evaluate` during live demonstrations (no `/internal/*` secret needed client-side).
+  3. **Pending Boost Approvals Queue:** Surfaces active `APPROVAL_REQUIRED` proposals with countdown TTL, projected hourly spend, SHAP driver summary, and 1-click **Approve** / **Reject** buttons calling `POST /api/v1/approvals/{approval_id}/decision`.
+  4. One-click **"Evaluate Rules Now"** button calling `POST /api/v1/rules/evaluate` during live demonstrations (authenticating server-side via `X-API-Key` from `dashboard` env/Streamlit secrets; no `/internal/*` secret exposed client-side, and gracefully displays read-only notice if `READONLY_DEMO_MODE=true`).
 
 ### View 3: Webhook Audit Trail & Ad Sandbox Inspector (`views/webhook_audit.py`)
 * **Endpoints:** `GET /api/v1/webhooks/logs` & `GET http://ad-sandbox:8001/sandbox/campaigns` (proxied via `GET /api/v1/webhooks/sandbox-campaigns`)
 * **Visual Elements:**
-  1. Filterable audit table showing `created_at_utc` (rendered in IST), `pin_code`, `cohort`, `action` (`BOOST_START`, `BOOST_RESET`, `SUPPRESSED_CONTROL`, `SUPPRESSED_BUDGET_CAP`), `http_status`, `attempt_count`, and `latency_ms`.
-  2. Expandable JSON payload drawer displaying the exact Meta v27.0 / Google Ads v26 request body, `Idempotency-Key`, and verified `X-GeoSurge-Signature` badge.
-  3. Live **Ad Sandbox State Table** proving real-time budget mutations in INR paise.
+  1. Filterable audit table showing `created_at_utc` (rendered in IST), `pin_code`, `cohort`, `sku_theme`, `action` (`BOOST_START`, `BOOST_RESET`, `SUPPRESSED_CONTROL`, `SUPPRESSED_BUDGET_CAP`, `SUPPRESSED_SUPPLY_CONSTRAINED`, `SHADOW_SIMULATED`, `APPROVAL_PENDING`), `http_status`, `attempt_count`, and `latency_ms` (including recommended adjacent `TREATMENT` spillover pins when supply-constrained).
+  2. Expandable JSON payload drawer displaying the exact Meta v27.0 / Google Ads v26 request body (with `sku_theme` adset routing), `Idempotency-Key`, and verified `X-GeoSurge-Signature` badge.
+  3. Live **Ad Sandbox State Table** proving real-time budget mutations in INR paise and active `sku_theme` per pin code.
 
 ### View 4: Geo-Holdout Incrementality & iROAS Analyzer (`views/iroas_analytics.py`)
 * **Endpoints:** `GET /api/v1/analytics/incrementality?city_id=...&window_days=7`
@@ -86,5 +87,11 @@ Every Python service (`ingestion/`, `lakehouse/`, `forecasting/`, `engine/`, `ad
 2. **Iceberg REST + SeaweedFS S3:** `GET http://iceberg-rest:8181/v1/config` + S3 bucket head check.
 3. **ClickHouse:** `SELECT max(scored_at_utc) FROM geosurge_olap.gold_demand_scores` → reports `latest_score_age_sec` (warns if `> 4500s`) and `hot_orders_minute` freshness.
 4. **PostgreSQL 17:** `SELECT 1` + active pool connections.
-5. **Ad Sandbox:** `GET http://ad-sandbox:8001/sandbox/health`.
+5. **Ad Sandbox:** `GET http://ad-sandbox:8001/sandbox/health` (or in-process health check when `CLOUD_LITE_EMBED_SANDBOX=true`).
 6. **DLQ Alarm:** Count of messages in `dlq.ingestion.errors` within the last 1 hour (`WARN` if `> 0`).
+*(In `DEPLOYMENT_MODE=cloud_lite`, unconfigured streaming/lakehouse components report `"status": "skipped"` rather than `"unhealthy"`, so `overall_status` stays `"healthy"` when Postgres, recent scores, and the embedded sandbox are operational.)*
+
+### Production Metrics & Alerting Hooks
+* **Prometheus Metrics (`GET /metrics` on `engine:8000`):** Exposes counters and histograms (`geosurge_boost_transitions_total{action,city_id}`, `geosurge_webhook_dispatch_duration_seconds`, `geosurge_webhook_failures_total`, `geosurge_latest_score_age_seconds`, `geosurge_dlq_messages_1h`) ready for Grafana Cloud / Prometheus scraping without external agent overhead.
+* **Proactive Alerting (`ALERT_WEBHOOK_URL`):** Optional Slack/Discord/PagerDuty incoming webhook fired by `engine/` on three critical conditions: (1) `latest_score_age_sec > 4500` (hourly scoring pipeline stalled), (2) any webhook reaches `delivery_status = 'FAILED'` after 5 retries, or (3) `dlq.ingestion.errors` receives new messages.
+

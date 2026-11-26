@@ -30,10 +30,10 @@ India's quick-commerce and hyper-local delivery sector operates on razor-thin un
 GeoSurge is intentionally architected to reflect **production distributed-systems judgment**, not tutorial shortcuts:
 
 1. **Lakehouse + OLAP + OLTP Separation of Concerns:** Immutable historical truth lives in **Apache Iceberg 1.12.0** over **SeaweedFS (S3)**; millisecond dashboard & scoring queries run on **ClickHouse**; transactional ad rules, hysteresis state, and webhook audit trails live in **PostgreSQL 17**.
-2. **Counterfactual ML Over Naive Demand Prediction:** Predicting total orders confuses a normal Friday 8 PM dinner rush with an external shock. GeoSurge trains **LightGBM** to isolate *exogenous weather/AQI/event lift* above expected baseline seasonality, outputting an interpretable `0–100 Spike Score` with **SHAP driver attributions**.
-3. **Control-Systems Discipline in Ad-Tech:** Automated bidding without guardrails causes costly "bid flapping." GeoSurge implements a formal **Hysteresis State Machine** (`IDLE` → `BOOST_ACTIVE` → `COOLDOWN`), daily IST spend caps, deterministic UUIDv5 `Idempotency-Key` headers, and **HMAC-SHA256** webhook signatures.
+2. **Counterfactual ML + Zero-POS Cold-Start Readiness:** Predicting total orders confuses a normal Friday 8 PM dinner rush with an external shock. GeoSurge trains **LightGBM** to isolate *exogenous weather/AQI/event lift* above expected baseline seasonality, outputting an interpretable `0–100 Spike Score`, standardized `primary_driver_category` (`RAIN`/`HEAT`/`AQI`/`EVENT`), and **SHAP driver attributions**—and automatically falls back to a deterministic physics prior (`cold_start_prior_v1`) for newly onboarded pins with `< 14` days of POS history (ingested via built-in Shopify, Petpooja, and UrbanPiper webhook adapters).
+3. **Control-Systems Discipline, Supply Protection & Graduated Autonomy:** Automated bidding without guardrails causes costly bid flapping or ads during dark-store stockouts. GeoSurge implements a formal **Hysteresis State Machine** (`IDLE` → `BOOST_ACTIVE` → `COOLDOWN`), a **Dark-Store Supply & Rider-ETA Circuit Breaker** (suppressing/resetting boosts when capacity `>= 85%` or ETA `> 35 min`, with `TREATMENT`-only spillover recommendations), **Driver-to-SKU Creative Routing**, **Graduated Autonomy** (`SHADOW` → `APPROVAL_REQUIRED` 1-click Slack/WhatsApp/UI → `AUTONOMOUS`), daily IST spend caps, deterministic UUIDv5 `Idempotency-Key` headers, and **HMAC-SHA256** webhook signatures.
 4. **Causal ROI Proof via Geo-Holdout:** Thirty metro pin codes are stratified into **15 Treatment** (automated boosts active) and **15 Control** (hard-suppressed `SUPPRESSED_CONTROL`) cohorts so incremental Return on Ad Spend (**iROAS**) is statistically validated with Welch's t-test.
-5. **16 GB Local-First, Cluster-Ready Design:** Modular Docker Compose profiles keep solo developer RAM under 10 GB, while a 3-laptop LAN override scales the exact same containers across a 48 GB distributed cluster.
+5. **16 GB Local-First, Cluster-Ready & Cloud-Deployable Design:** Modular Docker Compose profiles keep solo developer RAM under 10 GB, a 3-laptop LAN override scales across 48 GB, and three cloud paths cover `$0` Cloud-Lite, Single-VM HTTPS, and commercial managed-cloud scale-out. *(Post-MVP Future Scope: Quick-Commerce Retail Media & WhatsApp/Push triggers, plus Multi-Tenant SaaS isolation, zero-sum budget reallocation, and automated weekly executive ROI digests.)*
 
 ---
 
@@ -69,6 +69,8 @@ geosurge-demand-ad-engine/
 ├── AGENT.md                       # Living progress ledger, 10 guardrails & 17-step checklist
 ├── docker-compose.yml             # Modular profiles: core, streaming, ml-batch, serving, full
 ├── docker-compose.lan.yml         # 3-laptop LAN multi-node distributed cluster override
+├── docker-compose.prod.yml        # Production overrides (restart policies, log rotation, Caddy)
+├── .github/workflows/             # CI test/lint/build gates + Path B Cloud-Lite refresh cron
 ├── .env.example                   # Standardized environment variables & secrets template
 ├── pyproject.toml                 # Shared Python 3.12 dependencies, ruff & pytest config
 ├── docs/                          # Complete 7-part Engineering Design Suite

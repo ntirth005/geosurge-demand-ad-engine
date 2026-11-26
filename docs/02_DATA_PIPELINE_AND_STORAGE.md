@@ -27,9 +27,11 @@ Each entry in `shared/pincodes.json` MUST follow:
   "cohort": "TREATMENT",
   "baseline_hourly_orders": 145.0,
   "avg_order_value_inr": 420.0,
-  "dark_store_capacity_hr": 380
+  "dark_store_capacity_hr": 380,
+  "spillover_pin_codes": ["400050", "400076"]
 }
 ```
+*(Constraint: `spillover_pin_codes` MUST only reference adjacent `TREATMENT` pin codes in the same `city_id` so supply-constrained budget spillover can never leak into a `CONTROL` cohort pin.)*
 
 ---
 
@@ -52,6 +54,15 @@ Each entry in `shared/pincodes.json` MUST follow:
   $$\text{ad\_conversion\_lift} = 1 + 0.30 \cdot \ln(\text{budget\_multiplier})$$
   (e.g., a `2.0x` ad boost generates `+20.8%` incremental conversions on top of weather surge demand, enabling genuine Treatment vs. Control iROAS measurement in Doc 5).
 * **Exact Causal Demand Equation:** Shared with `forecasting/backfill.py` via `shared/causal_demand.py` (see Doc 3 Section 3.1).
+
+### 2.2.4 Production Ingestion Resilience & Graceful Shutdown
+* **HTTP Timeouts & Backoff:** `weather_poller.py` and `pos_simulator.py` MUST enforce explicit `httpx` timeouts (`connect=5s`, `read=10s`), send a descriptive `User-Agent: GeoSurge-Poller/1.0`, and retry transient `429`/`5xx` upstream responses with exponential backoff + jitter (`1s, 2s, 4s`, max 3 retries) before routing failures to `dlq.ingestion.errors`.
+* **Graceful `SIGTERM` Flushing:** All `ingestion/` daemons trap `SIGTERM`/`SIGINT`, exit polling loops cleanly, and invoke `producer.flush(timeout=10)` so container redeploys do not drop buffered Kafka messages.
+
+### 2.2.5 Plug-and-Play Commercial POS & Store-Capacity Connectors (`shared/pos_adapters.py`)
+To onboard real quick-commerce brands, cloud kitchens, and D2C stores without requiring them to run custom Kafka producers:
+* **Webhook Normalization (`shared/pos_adapters.py`):** Exposes stateless normalizers (`native`, `shopify`, `petpooja`, `urbanpiper`) invoked by `POST /api/v1/ingest/orders` in `engine/routers/ingest.py`. Each adapter maps vendor webhook fields (shipping postal code, line-item categories, order total in INR, timestamp) into the frozen `shared.schemas.OrderEvent` contract (`is_simulated = false`), attaches the pin's `city_id` and `cohort`, and publishes directly to Kafka `orders.pos.stream` (or upserts directly into `olap_hot_orders_minute` in `cloud_lite` mode).
+* **Live Store-Capacity & Rider-ETA Feed:** Dark-store ops or OMS webhooks post live capacity telemetry (`live_capacity_utilization_pct`, `live_rider_eta_min`, `is_store_unserviceable`) via `POST /api/v1/ingest/store-capacity`. When no external OMS feed is connected, `engine/` automatically derives live utilization from ClickHouse `hot_orders_minute` (`(hot_orders_15m * 4) / dark_store_capacity_hr * 100`).
 
 ---
 
@@ -332,7 +343,9 @@ CREATE TABLE IF NOT EXISTS geosurge_lake.gold.demand_predictions (
     spike_score DOUBLE,
     recommended_multiplier DOUBLE,
     primary_driver STRING,
+    primary_driver_category STRING,
     top_drivers_json STRING,
+    scoring_mode STRING,
     model_version STRING,
     scored_at_utc TIMESTAMP
 ) USING iceberg
@@ -383,7 +396,9 @@ CREATE TABLE IF NOT EXISTS geosurge_olap.gold_demand_scores (
     spike_score Float32,
     recommended_multiplier Float32,
     primary_driver LowCardinality(String),
+    primary_driver_category LowCardinality(String),
     top_drivers_json String,
+    scoring_mode LowCardinality(String),
     model_version LowCardinality(String),
     scored_at_utc DateTime('UTC')
 ) ENGINE = ReplacingMergeTree(scored_at_utc)

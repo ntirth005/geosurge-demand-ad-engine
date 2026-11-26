@@ -10,7 +10,7 @@
 
 ## 1. Executive Summary of What Is Locked In
 
-All core architectural contracts, schemas, ports, protocols, hysteresis state machines, REST specifications, and Docker Compose profiles are **cross-verified** across the 10 documentation files in this bundle (only Decision #4 Cloud-Lite Path B remains open in `AGENT.md` Section 5).
+All core architectural contracts, schemas, ports, protocols, hysteresis state machines, REST specifications, production security/auth contracts, and Docker/Cloud deployment profiles are **cross-verified** across all 10 documentation files in this bundle with **zero open blockers**.
 
 Every service name, port, Kafka topic, Iceberg table, ClickHouse column, PostgreSQL table, REST endpoint, HMAC header, and directory path is aligned across every document.
 
@@ -21,10 +21,15 @@ Every service name, port, Kafka topic, Iceberg table, ClickHouse column, Postgre
 | **Local Hardware Target** | 16 GB RAM per laptop (3 teammates) + LAN Multi-Node Cluster override | Modular Docker Compose profiles keep solo RAM usage `< 10 GB`; LAN mode scales to 48 GB combined for live demos. |
 | **Streaming & Lakehouse** | Apache Kafka 4.4.0 (KRaft), PySpark 4.1.4, Apache Iceberg 1.12.0, SeaweedFS (S3) | Modern 2026 Lakehouse stack; avoids deprecated ZooKeeper and archived MinIO. |
 | **OLAP & OLTP Separation** | ClickHouse (`geosurge_olap`) + PostgreSQL 17 (`geosurge_oltp` & `airflow_meta`) | Millisecond columnar analytical queries separated cleanly from ACID rule/webhook state. |
-| **Forecasting & Orchestration** | LightGBM + SHAP + Apache Airflow 3.4.0 (TaskFlow API) | Interpretable tabular GBDT with counterfactual spike scoring (`0–100`) and industry-standard orchestration. |
-| **Ad-Tech Activation** | FastAPI Hysteresis Engine + Meta v27.0 / Google Ads v26 Adapters + Built-In Sandbox | Production-shaped HMAC-signed, idempotent webhooks with zero external ad-account approval blockers. |
+| **Forecasting & Orchestration** | LightGBM + SHAP + Zero-POS Cold-Start Prior (`< 14d`) + Apache Airflow 3.4.0 | Interpretable tabular GBDT with counterfactual spike scoring (`0–100`), `primary_driver_category`, and Day-1 cold-start readiness. |
+| **Ad-Tech Activation** | FastAPI Hysteresis + Supply Circuit Breaker + Driver-to-SKU Routing + Graduated Autonomy (`SHADOW`/`APPROVAL_REQUIRED`/`AUTONOMOUS`) + Meta v27.0 / Google Ads v26 | Prevents bid flapping and store-overload ad waste, matches creative themes to weather drivers, and builds day-1 client trust. |
+| **POS Onboarding** | Causal Simulator + Plug-and-Play Webhook Adapters (`Shopify`, `Petpooja`, `UrbanPiper`, `Native`) + Live Store-Capacity Feed | Enables 5-minute real customer onboarding via `POST /api/v1/ingest/*` without custom Kafka producers. |
 | **Primary UI / Optional UI** | Streamlit 1.67.0 (`dashboard/`) for MVP; Next.js 16 + TypeScript (`dashboard_nextjs/`) in Doc 7 | Delivers a complete Python+SQL MVP within schedule while preserving an enterprise SaaS upgrade path. |
-| **Cloud Deployment** | Dual Blueprint: **Path A** (Student Credits Linux VM + Caddy HTTPS) & **Path B** ($0 Split PaaS Cloud-Lite) | Team chooses at Stage 4 based on available student credits vs. zero-cost uptime preference. |
+| **Cloud Deployment** | Three-Tier Blueprint: **Path A** (Linux VM + Caddy HTTPS), **Path B** ($0 Split PaaS Cloud-Lite w/ Postgres OLAP mirror), & **Path C** (Managed Cloud Commercial Scale-Out) | Covers zero-cost demos, single-VM pilots, and multi-customer production scale-out with one canonical `.env.example` contract. |
+
+### Deferred to Future Commercial Scope (Post-MVP Roadmap — Do Not Build in Stages 1–4)
+* **Owned-Channel & Quick-Commerce Retail Media Adapters:** Blinkit / Zepto / Swiggy Instamart retail-media bidding plus geo-fenced WhatsApp / CleverTap / MoEngage / WebEngage push triggers.
+* **Multi-Tenant B2B SaaS Layer:** `tenant_id` isolation, custom brand pin-code/H3 coverage, zero-sum cross-pin budget reallocation optimizer, and automated weekly executive ROI digest reports.
 
 ---
 
@@ -75,7 +80,7 @@ Implement ONLY the current micro-step cleanly, adhere strictly to all 10 Archite
 | `docs/03_ML_FORECASTING_ENGINE.md` | Causal POS math, 30 features, counterfactual LightGBM, spike calibration, SHAP & Airflow 3.4.0 |
 | `docs/04_API_AND_TRIGGER_ENGINE.md` | FastAPI contracts, PostgreSQL 17 DDL, hysteresis state machine, HMAC webhooks & Ad Sandbox |
 | `docs/05_FRONTEND_AND_OBSERVABILITY.md` | Streamlit 1.67.0 4-view UI, geo-holdout Welch's t-test iROAS & unified health observability |
-| `docs/06_MILESTONES_AND_DEPLOYMENT.md` | Option B file tree, Docker profiles, 17 atomic micro-steps, Mumbai Monsoon E2E demo & Cloud paths |
+| `docs/06_MILESTONES_AND_DEPLOYMENT.md` | Option B file tree, Docker profiles, 17 atomic micro-steps, canonical `.env.example` matrix, CI/CD, backup runbook & Cloud Paths A/B/C |
 | `docs/07_OPTIONAL_TYPESCRIPT_SAAS_UI.md` | Optional post-MVP Next.js 16 + TypeScript + `openapi-typescript` SaaS frontend upgrade |
 
 *(Note: Doc 4 & Doc 6 reference Meta v27.0 and Google Ads v26 — updated from sunsetted v18.)*

@@ -9,9 +9,9 @@
 
 GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path from a high-accuracy Batch/Lakehouse Path) with the **Medallion Open Lakehouse** pattern (Bronze → Silver → Gold in Apache Iceberg):
 
-* **Hot Path (`< 10s` visibility):** Real-time POS order events stream from Kafka 4.4.0 through PySpark 4.1.4 directly into ClickHouse `hot_orders_minute` so operators see live order velocity immediately during sudden storms.
-* **Lakehouse & Forecasting Path (Hourly ACID cycles):** Raw weather, local events, and POS streams land immutably in Iceberg Bronze tables; hourly incremental `MERGE INTO` jobs refine Silver/Gold tables; Airflow 3.4.0 invokes LightGBM counterfactual scoring and writes `0–100` spike scores + SHAP attributions to ClickHouse `gold_demand_scores`.
-* **Decision & Activation Path (`< 120ms`):** FastAPI (`engine/`) evaluates ClickHouse scores against PostgreSQL 17 hysteresis rules, enforces Control-group suppression and daily IST spend caps, and dispatches HMAC-SHA256 signed webhooks to `ad_sandbox/`.
+* **Hot Path (`< 10s` visibility):** Real-time POS order events (from the causal simulator or commercial webhook connectors for Shopify, Petpooja, and UrbanPiper via `POST /api/v1/ingest/orders`) stream from Kafka 4.4.0 through PySpark 4.1.4 directly into ClickHouse `hot_orders_minute` so operators see live order velocity and dark-store capacity load immediately during sudden storms.
+* **Lakehouse & Forecasting Path (Hourly ACID cycles):** Raw weather, local events, and POS streams land immutably in Iceberg Bronze tables; hourly incremental `MERGE INTO` jobs refine Silver/Gold tables; Airflow 3.4.0 invokes LightGBM counterfactual scoring (with automatic **Zero-POS Cold-Start Prior** fallback for pins with `< 14` days of history) and writes `0–100` spike scores, standardized `primary_driver_category`, and SHAP attributions to ClickHouse `gold_demand_scores`.
+* **Decision & Activation Path (`< 120ms`):** FastAPI (`engine/`) evaluates ClickHouse scores against PostgreSQL 17 hysteresis rules, enforces Control-group suppression, daily IST spend caps, **Dark-Store Supply & Rider-ETA Circuit Breakers**, **Driver-to-SKU Creative Routing**, and **Graduated Autonomy (`SHADOW` → `APPROVAL_REQUIRED` → `AUTONOMOUS`)**, then dispatches HMAC-SHA256 signed webhooks to `ad_sandbox/` or live ad accounts.
 
 ---
 
@@ -111,6 +111,14 @@ GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path f
 * **Decision:** Deliver the full MVP UI in **Streamlit 1.67.0** (`dashboard/`) talking strictly to FastAPI over HTTP; isolate Next.js + TypeScript into `docs/07_OPTIONAL_TYPESCRIPT_SAAS_UI.md`.
 * **Trade-off:** Maximizes engineering depth on Big Data & ML within semester time constraints without closing the door on a commercial React SaaS frontend later.
 
+### ADR-08: Commercial Readiness Core (Supply Circuit Breaker, SKU Routing, Cold-Start Prior & Graduated Autonomy)
+* **Decision:** Build four B2B production differentiators directly into the core engine while deferring Multi-Tenancy/Zero-Sum Reallocation (#6) and Retail-Media/WhatsApp Channels (#4) to post-MVP future scope:
+  1. **Supply & Rider-ETA Circuit Breaker:** Suppress or reset boosts when dark-store utilization (`>= 85%`) or rider ETA (`> 35 min`) indicates fulfillment saturation, optionally flagging spare-capacity neighboring `TREATMENT` pins.
+  2. **Driver-to-SKU / Creative Routing:** Match the top SHAP driver category (`RAIN`, `HEAT`, `AQI`, `EVENT`) to SKU-specific ad sets (e.g., hot beverages/rainwear vs. cold drinks vs. air purifiers).
+  3. **Zero-POS Cold-Start Mode + Live POS Connectors:** Accept Shopify, Petpooja, and UrbanPiper webhooks via `POST /api/v1/ingest/orders`, and fall back automatically to an exogenous physics prior (`cold_start_prior_v1`) when a pin has `< 14` days of POS history.
+  4. **Graduated Autonomy Modes:** Support `SHADOW` (dry-run simulation), `APPROVAL_REQUIRED` (1-click Slack/WhatsApp/UI approval with TTL expiry), and `AUTONOMOUS` per rule.
+* **Trade-off:** Adds minimal Postgres/API surface area while removing the top four enterprise adoption blockers (stockout ad waste, generic creative lift loss, cold-start onboarding friction, and day-1 automation distrust).
+
 ---
 
 ## 1.4 Component Interconnectivity Matrix (Frozen Contract)
@@ -129,8 +137,10 @@ GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path f
 | `engine` (FastAPI) | `clickhouse` | `clickhouse:8123` | `8123` | HTTP JSONEachRow (`clickhouse-connect`) | Read-only analytical queries |
 | `engine` (FastAPI) | `postgres` | `postgres:5432` | `5432` | Asyncpg / SQLAlchemy 2.0 | DB `geosurge_oltp` (ACID locks) |
 | `engine` (Dispatcher) | `ad-sandbox` | `ad-sandbox:8001` | `8001` | HTTP POST / Meta & Google JSON | `X-GeoSurge-Signature` + `Idempotency-Key` |
+| `engine` (Approvals/Alerts) | Slack / WhatsApp Webhook | `APPROVAL_WEBHOOK_URL` | — | HTTPS POST / JSON | Outbound 1-click approval card + ops alerts |
+| External POS / Store Ops | `engine` (Ingest) | `engine:8000` | `8000` | HTTPS POST `/api/v1/ingest/*` | `X-API-Key` (Shopify / Petpooja / UrbanPiper / Store ETA) |
 | `ad-sandbox` | `postgres` | `postgres:5432` | `5432` | Asyncpg / SQLAlchemy 2.0 | Persists `sandbox_ad_campaigns` |
-| `dashboard` (Streamlit) | `engine` | `engine:8000` | `8000` | HTTP REST / JSON (`httpx`) | Zero direct DB access |
+| `dashboard` (Streamlit) | `engine` | `engine:8000` | `8000` | HTTP REST / JSON (`httpx`) | Zero direct DB access (`X-API-Key` on writes) |
 
 ---
 
@@ -178,3 +188,25 @@ For live viva demonstrations, distribute services across your 3 teammates' lapto
 | **Node A** (`192.168.1.10`) | Data/ML Lead | `kafka` (dual `INTERNAL://kafka:9092` + `EXTERNAL://${NODE_A_IP}:29092`), `seaweedfs-s3`, `iceberg-rest`, `spark-runner` | `~4.8 GB` | `:29092`, `:8333`, `:8181`, `:4040` |
 | **Node B** (`192.168.1.11`) | ML/UI Lead | `clickhouse`, `airflow-*` (using `POSTGRES_HOST=${NODE_C_IP}`), `ingestion`, `dashboard` | `~5.6 GB` | `:8123`, `:8080`, `:8501` |
 | **Node C** (`192.168.1.12`) | Backend Lead | `postgres` (`geosurge_oltp`, `airflow_meta`, `iceberg_meta`), `engine`, `ad-sandbox` | `~1.3 GB` | `:5432`, `:8000`, `:8001` |
+
+---
+
+## 1.7 Production Deployability & Operational Readiness Standards
+
+To ensure GeoSurge transitions cleanly from local 16 GB development to unattended cloud or commercial deployments without re-architecture, all services MUST adhere to these operational contracts:
+
+1. **Explicit Runtime Modes (`APP_ENV` & `DEPLOYMENT_MODE`):**
+   * `APP_ENV=development | production`: In `production`, `engine/` and `ad_sandbox/` MUST fail fast at startup if any security secret (`WEBHOOK_SECRET`, `INTERNAL_SERVICE_TOKEN`, `API_WRITE_KEY`, `POSTGRES_PASSWORD`, `AWS_SECRET_ACCESS_KEY`) is empty or still equals a local dev default.
+   * `DEPLOYMENT_MODE=full | cloud_lite`: Selects full lakehouse/streaming health & ClickHouse OLAP (`full`) vs. low-cost managed Postgres + pre-scored snapshot serving (`cloud_lite`, see Doc 4 & Doc 6).
+   * `WEBHOOK_TARGET_MODE=sandbox | live`: Switches outbound dispatch cleanly between `ad-sandbox:8001` and live Meta Marketing v27.0 / Google Ads v26 APIs behind the same `AdPlatformAdapter` interface.
+2. **Deterministic Cold-Boot Ordering & Container Hygiene:**
+   * Every stateful container (`kafka`, `seaweedfs-s3`, `iceberg-rest`, `clickhouse`, `postgres`, `engine`, `ad-sandbox`) MUST define a Docker `healthcheck` and use `depends_on: { condition: service_healthy }` so `docker compose up -d` succeeds cleanly from a blank disk without manual retries.
+   * One-shot bootstrap jobs (`kafka-init`, `seaweedfs-init`, `iceberg-init`, `airflow-init`) MUST be idempotent and use `restart: "no"`.
+   * Long-running services MUST declare `restart: unless-stopped`, named persistent volumes (`kafka_data`, `seaweedfs_data`, `clickhouse_data`, `postgres_data`), non-root container users where supported, and bounded JSON log rotation (`max-size: "10m"`, `max-file: "3"`) to prevent cloud VM disk exhaustion.
+3. **Graceful Shutdown & Crash Recovery:**
+   * All Python daemons (`ingestion/*`, `engine/`, `ad_sandbox/`) MUST handle `SIGTERM`/`SIGINT` cleanly: stop polling loops, flush Kafka producer buffers (`producer.flush(timeout=10)`), drain in-flight HTTP requests, and close DB pools.
+   * `engine/` implements a transactional outbox sweeper (Doc 4 Section 4.4) so a container crash between PostgreSQL state commit and outbound webhook dispatch never orphans a `BOOST_ACTIVE` pin code.
+4. **Network & Security Boundaries:**
+   * Expose ONLY the reverse proxy (`80`/`443` via Caddy or cloud load balancer) publicly. Keep `kafka`, `seaweedfs-s3`, `iceberg-rest`, `clickhouse`, `postgres`, and `ad-sandbox` bound to internal Docker networks or `127.0.0.1`.
+   * Block `/internal/*` at the reverse proxy (`403 Forbidden`), protect mutating `/api/v1/*` endpoints with `X-API-Key` (Doc 4 Section 4.6), and on multi-user cloud VMs proxy Airflow's `DockerOperator` through a scoped `tecnativa/docker-socket-proxy` (allowing only `CONTAINERS=1`, `POST=1`) rather than exposing raw root `/var/run/docker.sock`.
+

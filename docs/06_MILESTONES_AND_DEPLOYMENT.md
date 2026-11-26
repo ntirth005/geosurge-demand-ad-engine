@@ -17,6 +17,11 @@ geosurge-demand-ad-engine/
 ├── pyproject.toml
 ├── docker-compose.yml
 ├── docker-compose.lan.yml
+├── docker-compose.prod.yml           # Production overrides (restart policies, log rotation, Caddy, localhost binds)
+├── .github/
+│   └── workflows/
+│       ├── ci.yml                    # Lint (ruff), pytest (unit + holdout leakage gate), Docker build checks
+│       └── cloud_lite_refresh.yml    # [Path B] 3-hourly Open-Meteo + LightGBM scoring cron
 ├── docs/
 │   ├── 01_SYSTEM_ARCHITECTURE.md
 │   ├── 02_DATA_PIPELINE_AND_STORAGE.md
@@ -27,17 +32,21 @@ geosurge-demand-ad-engine/
 │   └── 07_OPTIONAL_TYPESCRIPT_SAAS_UI.md
 ├── shared/
 │   ├── __init__.py
-│   ├── pincodes.json                 # 30 Indian metro pin codes (15 Treatment / 15 Control)
+│   ├── pincodes.json                 # 30 Indian metro pin codes (15 Treatment / 15 Control + spillover_pin_codes)
 │   ├── events_calendar_2026.json     # Indian festivals & IPL match windows
 │   ├── schemas.py                    # Frozen Pydantic v2 event & API models
-│   └── causal_demand.py              # Single source of truth for POS causal physics
+│   ├── causal_demand.py              # Single source of truth for POS causal physics & Cold-Start Prior
+│   └── pos_adapters.py               # Normalizers for Native, Shopify, Petpooja & UrbanPiper POS webhooks
 ├── infra/
 │   ├── kafka/init_topics.sh          # Creates 4 KRaft topics idempotently
 │   ├── seaweedfs/init_bucket.sh      # Creates s3://geosurge-warehouse (+ s3_config.json IAM)
 │   ├── iceberg/init_tables.sql       # Bronze / Silver / Gold Iceberg 1.12.0 DDL
 │   ├── clickhouse/01_init_olap.sql   # ClickHouse geosurge_olap tables & view
-│   ├── postgres/01_init_oltp.sql     # Postgres 17 geosurge_oltp, airflow_meta & iceberg_meta + 30-pin seed
-│   └── caddy/Caddyfile               # Auto-HTTPS reverse proxy for Cloud Path A
+│   ├── postgres/
+│   │   ├── 00_create_databases.sh    # Idempotently creates airflow_meta & iceberg_meta DBs
+│   │   ├── 01_init_oltp.sql          # Postgres 17 geosurge_oltp DDL + 30-pin & 60-campaign seeds
+│   │   └── 02_cloud_lite_olap.sql    # [Path B] Postgres analytical mirror tables for ANALYTICS_BACKEND=postgres
+│   └── caddy/Caddyfile               # Auto-HTTPS reverse proxy + /internal/* block + rate limits
 ├── ingestion/
 │   ├── Dockerfile
 │   ├── weather_poller.py             # Batched Open-Meteo Weather + AQI (1 call / 30 pins)
@@ -62,8 +71,9 @@ geosurge-demand-ad-engine/
 │   ├── Dockerfile
 │   ├── main.py
 │   ├── config.py
-│   ├── db/{postgres.py, clickhouse.py, models.py}
-│   ├── routers/{spikes.py, rules.py, webhooks.py, analytics.py, system.py, internal.py}
+│   ├── migrations/                   # Alembic schema migrations for zero-downtime Postgres upgrades
+│   ├── db/{postgres.py, clickhouse.py, analytics_repo.py, models.py}
+│   ├── routers/{spikes.py, rules.py, approvals.py, ingest.py, webhooks.py, analytics.py, system.py, internal.py}
 │   └── services/{hysteresis.py, adapters.py, dispatcher.py}
 ├── ad_sandbox/
 │   ├── Dockerfile
@@ -77,7 +87,7 @@ geosurge-demand-ad-engine/
 ├── scripts/
 │   ├── simulate_mumbai_monsoon.py    # One-command E2E monsoon storm demo & chaos harness
 │   ├── bench_clickhouse.py           # Measures p95 OLAP heatmap latency
-│   └── cloud_lite_seed.py            # Seeds realistic 7-day data for $0 PaaS Cloud-Lite mode
+│   └── cloud_lite_seed.py            # Polls Open-Meteo + runs pinned .joblib for $0 PaaS Cloud-Lite mode
 └── tests/
     ├── test_shared_schemas.py
     ├── test_lakehouse_contracts.py
@@ -95,13 +105,13 @@ geosurge-demand-ad-engine/
 ### STAGE 1 — Infrastructure, Shared Contracts & Streaming Ingestion
 
 #### Step 1.1: Repository Bootstrap, Shared Schemas & 30 Indian Metro Pin Codes
-* **Files:** `.gitignore`, `.env.example`, `pyproject.toml`, `shared/pincodes.json`, `shared/events_calendar_2026.json`, `shared/schemas.py`, `shared/causal_demand.py`, `tests/test_shared_schemas.py`.
-* **Verification Gate:** `pytest tests/test_shared_schemas.py -v` (asserts 30 unique pin codes, exact 15/15 Treatment/Control balance, 10 pins per city, valid Pydantic validation).
-* **Commit:** `feat(shared): bootstrap repo, 30 metro pin codes, schemas and causal demand model [Step 1.1]`
+* **Files:** `.gitignore`, `.env.example`, `pyproject.toml`, `shared/pincodes.json`, `shared/events_calendar_2026.json`, `shared/schemas.py`, `shared/causal_demand.py`, `shared/pos_adapters.py`, `tests/test_shared_schemas.py`.
+* **Verification Gate:** `pytest tests/test_shared_schemas.py -v` (asserts 30 unique pin codes, exact 15/15 Treatment/Control balance, 10 pins per city, `spillover_pin_codes` contain zero `CONTROL` pins, valid Pydantic validation, and Shopify/Petpooja/UrbanPiper order normalization).
+* **Commit:** `feat(shared): bootstrap repo, 30 metro pin codes, schemas, POS adapters and causal demand model [Step 1.1]`
 
 #### Step 1.2: Core Infrastructure Stack (`docker-compose.yml` `core` Profile)
-* **Files:** `docker-compose.yml` (`kafka` 4.4.0 KRaft, `seaweedfs-s3` with `-s3.config` and without host `:8080`, `iceberg-rest` `tabulario/iceberg-rest` backed by Postgres, `clickhouse`, `postgres` 17 — all with explicit `mem_limit` caps from Doc 1 and root build `context: .` for services needing `shared/`), `infra/kafka/init_topics.sh`, `infra/seaweedfs/init_bucket.sh`, `infra/clickhouse/01_init_olap.sql`, `infra/postgres/01_init_oltp.sql`.
-* **Verification Gate:** `docker compose --profile core up -d` followed by healthy status on all 5 services, 4 Kafka topics listed, `geosurge-warehouse` bucket reachable, ClickHouse `geosurge_olap` tables & view created, Postgres `geosurge_oltp` (with 30 seeded pins) + `airflow_meta` + `iceberg_meta` initialized.
+* **Files:** `docker-compose.yml` (`kafka` 4.4.0 KRaft, `seaweedfs-s3` with `-s3.config` and without host `:8080`, `iceberg-rest` `tabulario/iceberg-rest` backed by Postgres, `clickhouse`, `postgres` 17 — all with explicit `mem_limit` caps, `healthcheck` probes, named persistent volumes, log rotation, one-shot `restart: "no"` init containers `kafka-init` & `seaweedfs-init`, and root build `context: .` for services needing `shared/`), `infra/kafka/init_topics.sh`, `infra/seaweedfs/init_bucket.sh`, `infra/clickhouse/01_init_olap.sql`, `infra/postgres/00_create_databases.sh`, `infra/postgres/01_init_oltp.sql`.
+* **Verification Gate:** `docker compose --profile core up -d` succeeds cleanly on a blank volume with healthy status on all 5 services, 4 Kafka topics listed, `geosurge-warehouse` bucket reachable, ClickHouse `geosurge_olap` tables & view created, Postgres `geosurge_oltp` (30 seeded pins + 60 default sandbox campaigns) + `airflow_meta` + `iceberg_meta` initialized.
 * **Commit:** `infra(core): add docker-compose core profile and kafka/s3/olap/oltp init scripts [Step 1.2]`
 
 #### Step 1.3: Live Ingestion Connectors (`ingestion/`) `[BENCHMARK]`
@@ -153,9 +163,9 @@ geosurge-demand-ad-engine/
 
 #### Step 3.2: 30-Feature Builder, Counterfactual LightGBM Trainer & SHAP Scorer `[BENCHMARK]`
 * **Files:** `forecasting/features.py`, `forecasting/train.py`, `forecasting/score.py`, `tests/test_forecasting_pipeline.py`.
-* **Verification Gate:** Run `python -m forecasting.train` then `python -m forecasting.score --horizon-hours 24` then `pytest tests/test_forecasting_pipeline.py -v`. Assert holdout WAPE `< 12.0%`, Precision@Top-10% `> 0.80` (beating seasonal naive baseline), valid `top_drivers_json` SHAP output, and `720` scored rows (30 pins × 24h) synced to ClickHouse `gold_demand_scores`.
+* **Verification Gate:** Run `python -m forecasting.train` then `python -m forecasting.score --horizon-hours 24` then `pytest tests/test_forecasting_pipeline.py -v`. Assert holdout WAPE `< 12.0%`, Precision@Top-10% `> 0.80` (beating seasonal naive baseline), valid `top_drivers_json` + `primary_driver_category` SHAP output, Cold-Start Prior fallback for pins with `< 14` days history, and `720` scored rows (30 pins × 24h) synced to ClickHouse `gold_demand_scores`.
 * **Benchmark to Log:** Holdout WAPE, RMSE, Precision@Top-10% vs. Seasonal Naive Baseline.
-* **Commit:** `ml(forecasting): implement 30-feature counterfactual LightGBM trainer and SHAP scorer [Step 3.2]`
+* **Commit:** `ml(forecasting): implement 30-feature counterfactual LightGBM trainer, SHAP scorer and cold-start prior [Step 3.2]`
 
 #### Step 3.3: Apache Airflow 3.4.0 Orchestration (`ml-batch` Profile & TaskFlow DAGs)
 * **Files:** `dags/Dockerfile`, `dags/dag_hourly_medallion_and_score.py`, `dags/dag_weekly_retrain_and_compact.py`, `ml-batch` profile in `docker-compose.yml` (custom Airflow 3.4.0 image, `airflow-apiserver` + `airflow-scheduler` + `airflow-dag-processor` + `airflow db migrate` init + `/var/run/docker.sock` for `DockerOperator` → `spark-runner`, `3072m` total cap).
@@ -163,19 +173,20 @@ geosurge-demand-ad-engine/
 * **Commit:** `feat(dags): add Airflow 3.4.0 hourly medallion-scoring and weekly retrain-compact DAGs [Step 3.3]`
 
 #### Step 3.4: FastAPI Core REST API & PostgreSQL 17 OLTP Layer (`engine/`)
-* **Files:** `engine/Dockerfile`, `engine/main.py`, `engine/config.py`, `engine/db/*`, `engine/routers/{spikes,rules,webhooks,analytics,system,internal}.py`, `serving` profile in `docker-compose.yml`.
-* **Verification Gate:** `curl -sf http://localhost:8000/openapi.json` returns valid OpenAPI 3.1 spec; `GET /api/v1/geo/heatmap` returns all 30 pin codes; CRUD lifecycle on `/api/v1/rules` enforces `reset_threshold <= trigger_threshold - 10`.
-* **Commit:** `api(engine): implement FastAPI serving layer, Postgres 17 OLTP models and REST contracts [Step 3.4]`
+* **Files:** `engine/Dockerfile`, `engine/main.py`, `engine/config.py`, `engine/migrations/*` (Alembic), `engine/db/{postgres,clickhouse,analytics_repo,models}.py`, `engine/routers/{spikes,rules,approvals,ingest,webhooks,analytics,system,internal}.py`, `infra/postgres/02_cloud_lite_olap.sql`, `serving` profile in `docker-compose.yml`.
+* **Verification Gate:** `alembic upgrade head` exits `0`; `curl -sf http://localhost:8000/openapi.json` returns valid OpenAPI 3.1 spec; `GET /api/v1/geo/heatmap` returns all 30 pin codes; `GET /metrics` serves Prometheus metrics; `POST /api/v1/ingest/orders` normalizes Shopify/Petpooja/UrbanPiper payloads; `POST /api/v1/ingest/store-capacity` updates utilization & ETA; CRUD lifecycle on `/api/v1/rules` enforces `X-API-Key` and `reset_threshold <= trigger_threshold - 10`; `APP_ENV=production` rejects default dev secrets at startup.
+* **Commit:** `api(engine): implement FastAPI serving layer, POS/capacity ingest, approvals and OLTP models [Step 3.4]`
 
-#### Step 3.5: Hysteresis State Machine, HMAC Webhook Dispatcher & Ad Sandbox `[BENCHMARK]`
+#### Step 3.5: Hysteresis State Machine, Supply Circuit Breaker, Graduated Autonomy & Ad Sandbox `[BENCHMARK]`
 * **Files:** `engine/services/{hysteresis.py, adapters.py, dispatcher.py}`, `ad_sandbox/{Dockerfile, main.py}`, `tests/test_hysteresis_and_holdout.py`.
 * **Verification Gate:** `pytest tests/test_hysteresis_and_holdout.py -v` passes:
   1. Verifies `IDLE` → `BOOST_ACTIVE` → `COOLDOWN` → `IDLE` without flapping inside deadband.
-  2. Verifies **0.00% Control-group leakage** (all 15 Control pins log `SUPPRESSED_CONTROL`, zero webhooks dispatched).
-  3. Verifies daily IST spend cap logs `SUPPRESSED_BUDGET_CAP`.
-  4. Verifies `ad_sandbox` rejects tampered HMAC signatures (`401`) and deduplicates replayed `Idempotency-Key` (`200 deduplicated=true`).
+  2. Verifies **0.00% Control-group leakage** (all 15 Control pins log `SUPPRESSED_CONTROL`, zero webhooks dispatched, zero approvals queued).
+  3. Verifies daily IST spend cap logs `SUPPRESSED_BUDGET_CAP` and **Supply/ETA Circuit Breaker** logs `SUPPRESSED_SUPPLY_CONSTRAINED` (resetting active boosts on store saturation and recommending only `TREATMENT` spillover pins).
+  4. Verifies **Driver-to-SKU routing** (`driver_filter` → `sku_theme` payload) and **Graduated Autonomy** (`SHADOW` logs `SHADOW_SIMULATED` with zero webhooks; `APPROVAL_REQUIRED` queues & activates on approve or expires cleanly on TTL).
+  5. Verifies `ad_sandbox` rejects tampered HMAC signatures (`401`) and deduplicates replayed `Idempotency-Key` (`200 deduplicated=true`).
 * **Benchmark to Log:** Hysteresis + HMAC dispatch p95 latency & Control-group leakage rate (`0.00%`).
-* **Commit:** `api(engine): add hysteresis state machine, HMAC webhook dispatcher and Ad Sandbox [Step 3.5]`
+* **Commit:** `api(engine): add hysteresis, supply circuit breaker, SKU routing, approvals and Ad Sandbox [Step 3.5]`
 
 ---
 
@@ -200,10 +211,10 @@ geosurge-demand-ad-engine/
 * **Benchmark to Log:** E2E storm latency, Geo-Holdout iROAS lift + Welch's p-value, Peak RAM footprint (`core + serving` and E2E demo).
 * **Commit:** `test(deploy): add Mumbai Monsoon E2E demo harness, 3-node LAN compose and benchmarks [Step 4.3]`
 
-#### Step 4.4: Cloud Portfolio Deployment (Path A or Path B)
-* **Files:** `infra/caddy/Caddyfile`, `scripts/cloud_lite_seed.py`, `render.yaml` (for Path B).
-* **Verification Gate:** Public HTTPS portfolio URL loads View 1–4 cleanly, `/api/v1/system/health` returns `healthy`, and interactive rule creation + demo simulation works from an incognito browser.
-* **Commit:** `chore(deploy): add cloud deployment configs and verify live portfolio URL [Step 4.4]`
+#### Step 4.4: Production Hardening, CI/CD & Cloud Deployment (Path A, B, or C)
+* **Files:** `docker-compose.prod.yml`, `infra/caddy/Caddyfile`, `.github/workflows/ci.yml`, `.github/workflows/cloud_lite_refresh.yml`, `scripts/cloud_lite_seed.py`, `render.yaml` (for Path B).
+* **Verification Gate:** CI workflow (`ruff` + `pytest` unit/holdout gates + Docker build) is green; public HTTPS URL loads Views 1–4 cleanly; `/internal/*` returns `403` externally; `/api/v1/system/health` returns `healthy`; mutating `/api/v1/rules` rejects missing `X-API-Key` with `401` while authenticated dashboard actions succeed.
+* **Commit:** `chore(deploy): add production compose, CI/CD, cloud configs and verify live URL [Step 4.4]`
 
 ---
 
@@ -216,19 +227,75 @@ Set static LAN IPs in `.env` on all three teammates' laptops (`NODE_A_IP=192.168
 
 ---
 
-## 6.4 Dual Cloud Deployment Blueprints (Decide at Step 4.4)
+## 6.4 Cloud Deployment Blueprints (Paths A, B & Commercial Path C)
 
-### Path A: Student Cloud Credits Linux VM (Full Container Stack + Caddy HTTPS)
-* **Target:** **Microsoft Azure for Students** ($100/yr credit, no credit card via GitHub Student Pack) or GCP/AWS Student Credits — provision an Ubuntu 24.04 VM (`Standard_B4ms` or `e2-standard-4`: 4 vCPU, 16 GB RAM, 64 GB SSD).
-* **Setup:**
-  1. Install Docker Engine + Compose v2; open firewall ports `80` and `443` only (keep `5432`, `8123`, `9092` private on localhost).
-  2. Point a free/student subdomain (e.g., `geosurge.yourdomain.dev` via Namecheap GitHub Student Pack) to the VM IP.
-  3. Run `docker compose --profile core --profile streaming --profile serving up -d` + `caddy` container using `infra/caddy/Caddyfile` to reverse-proxy `/` → `dashboard:8501` and `/api/*` + `/docs` → `engine:8000` with automatic Let's Encrypt TLS (keeping `/internal/*` unexposed externally; View 2 triggers `POST /api/v1/rules/evaluate`).
-  4. Run `airflow` via cron/on-demand container (`docker compose run --rm`) every hour to save 3 GB RAM 24/7.
+### Path A: Single-VM Full Stack (Student Cloud Credits / Low-Cost VPS + Caddy HTTPS)
+* **Target:** **Microsoft Azure for Students** (`Standard_B4ms`), GCP (`e2-standard-4`), or Hetzner/DigitalOcean Ubuntu 24.04 VM (`4 vCPU`, `16 GB RAM`, `64 GB SSD`).
+* **Setup (`docker-compose.yml` + `docker-compose.prod.yml`):**
+  1. Install Docker Engine + Compose v2; configure UFW firewall to expose ONLY `22` (key-only SSH), `80`, and `443` (bind `5432`, `8123`, `9092`, `8000`, `8001`, `8333`, `8181` to `127.0.0.1` or internal Docker network).
+  2. Point your domain (e.g., `geosurge.yourdomain.dev`) to the VM IP.
+  3. Run `docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile core --profile streaming --profile serving up -d` with `caddy` (`infra/caddy/Caddyfile`):
+     * Reverse-proxies `/` → `dashboard:8501` (preserving WebSocket upgrades for Streamlit `/_stcore/stream`).
+     * Reverse-proxies `/api/*` + `/docs` + `/openapi.json` → `engine:8000`.
+     * Explicitly denies external access to internal/metrics routes (`respond /internal/* 403`, `respond /metrics 403`).
+  4. **Memory-Safe Hourly Scheduling on 16 GB VMs:** Instead of running Airflow 3's `3 GB` stack 24/7 on a single 16 GB VM, schedule a lightweight host `systemd` timer (or `ofelia`/cron container) at minute `:05` hourly to invoke `batch_medallion_silver_gold.py --lookback-hours 6`, `forecasting/score.py --horizon-hours 24`, and `POST http://127.0.0.1:8000/internal/evaluate-now`. Keep Airflow 3 enabled on `>= 24 GB` hosts or managed Airflow.
 
-### Path B: Zero-Cost Split PaaS ("Cloud-Lite" Portfolio Mode — `$0/month`)
-Best when you want an always-available public portfolio link without spending credits:
-* **Frontend (`dashboard/`):** Deploy free on **Streamlit Community Cloud** pointing directly to `dashboard/app.py` with `API_BASE_URL=https://geosurge-api.onrender.com`.
-* **Backend + Sandbox (`engine/` + `ad_sandbox/`):** Deploy on **Render Free Tier** (Web Service, 750 free hours/month; mount `ad_sandbox` sub-app under `/sandbox` via `CLOUD_LITE_EMBED_SANDBOX=true` so both share 1 free service).
-* **Databases:** Free-tier **Neon PostgreSQL** (`geosurge_oltp`) + **ClickHouse Cloud Free Tier** (or embedded DuckDB/Postgres analytical view adapter enabled via `ANALYTICS_BACKEND=postgres` in Cloud-Lite mode).
-* **Scheduled Refresh:** Run a free **GitHub Actions** cron workflow every 3 hours executing `scripts/cloud_lite_seed.py` (polls real Open-Meteo API for the 30 pin codes, runs the trained LightGBM `.joblib` artifact, updates scores, and triggers `/internal/evaluate-now`), while keeping full Kafka + PySpark + Iceberg + Airflow live for local/LAN viva demos.
+### Path B: Zero-Cost Split PaaS ("Cloud-Lite" Mode — `$0/month`, Decision #4 Resolved)
+Best for an always-on public portfolio URL with zero VM upkeep:
+* **Frontend (`dashboard/`):** Deploy free on **Streamlit Community Cloud** (`dashboard/app.py`) with `API_BASE_URL=https://geosurge-api.onrender.com` and server-side `API_WRITE_KEY` in Streamlit Secrets.
+* **Backend + Embedded Sandbox (`engine/`):** Deploy on **Render Free Tier** (`render.yaml`, 512 MB RAM) with `APP_ENV=production`, `DEPLOYMENT_MODE=cloud_lite`, `ANALYTICS_BACKEND=postgres`, `CLOUD_LITE_EMBED_SANDBOX=true`, and optional `READONLY_DEMO_MODE=true`. Because scoring runs externally in GitHub Actions, Render's web container stays under `180 MB` RAM (no LightGBM/SHAP loaded in web memory).
+* **Database:** Free-tier **Neon PostgreSQL** running `01_init_oltp.sql` + `02_cloud_lite_olap.sql` (or optional **ClickHouse Cloud Free Tier** with `ANALYTICS_BACKEND=clickhouse`).
+* **Scheduled Refresh (`.github/workflows/cloud_lite_refresh.yml`):** GitHub Actions cron runs every 3 hours executing `scripts/cloud_lite_seed.py` — polls real Open-Meteo Weather/AQI for all 30 pin codes, loads the pinned LightGBM `.joblib` artifact (fetched from GitHub Releases or committed Cloud-Lite release asset), upserts fresh 24h scores & SHAP JSON into Neon Postgres, and triggers `POST /internal/evaluate-now`.
+
+### Path C: Commercial Production Scale-Out (Multi-Customer Launch Blueprint)
+When transitioning GeoSurge from demo/pilot to paying B2B customers, swap self-hosted single-node containers for managed cloud equivalents using the exact same application code and env contracts:
+* **Streaming:** Managed **Redpanda Cloud** or **Confluent Cloud / AWS MSK** (TLS + SASL_SCRAM auth via `KAFKA_SECURITY_PROTOCOL`).
+* **Lakehouse & Batch:** **AWS S3 / Cloudflare R2** + **Iceberg REST (AWS Glue / Tabular / Polaris)** + scheduled **Spark on EMR Serverless / Dataproc Serverless** or **Kubernetes Spark Operator**.
+* **OLAP & OLTP:** **ClickHouse Cloud** + **AWS RDS / Cloud SQL / Neon Scale PostgreSQL** (automated PITR backups + read replicas).
+* **Serving & Workers:** Stateless `engine/` and `dashboard/` containers on **Google Cloud Run / AWS ECS Fargate / Kubernetes** with auto-scaling, **Secret Manager** injection, `WEBHOOK_TARGET_MODE=live`, and **Grafana Cloud** scraping `/metrics`.
+
+---
+
+## 6.5 Canonical Environment Variable Matrix (`.env.example`)
+
+Every deployment target (Local, LAN, Path A, Path B, Path C) consumes this exact variable contract:
+
+| Group | Variable | Local Dev Default | Production Requirement |
+| :--- | :--- | :--- | :--- |
+| **Runtime Mode** | `APP_ENV` | `development` | `production` (enables fail-fast secret checks) |
+| | `DEPLOYMENT_MODE` | `full` | `full` (Path A/C) or `cloud_lite` (Path B) |
+| | `ANALYTICS_BACKEND` | `clickhouse` | `clickhouse` or `postgres` (Path B) |
+| | `WEBHOOK_TARGET_MODE` | `sandbox` | `sandbox` or `live` |
+| | `CLOUD_LITE_EMBED_SANDBOX` | `false` | `true` on single-service Path B |
+| | `READONLY_DEMO_MODE` | `false` | Optional `true` for public demos |
+| **Security & Auth** | `API_WRITE_KEY` | `dev-write-key-change-me` | Random `>= 32` char secret |
+| | `INTERNAL_SERVICE_TOKEN` | `dev-internal-token-change-me` | Random `>= 32` char secret |
+| | `WEBHOOK_SECRET` | `dev-hmac-secret-change-me` | Random `>= 32` char secret |
+| | `ALLOWED_ORIGINS` | `http://localhost:8501,http://localhost:3000` | Exact HTTPS dashboard origin(s) |
+| **PostgreSQL 17** | `POSTGRES_HOST` / `POSTGRES_PORT` | `postgres` / `5432` | Managed host or `postgres` |
+| | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `geosurge_oltp` / `geosurge` / `geosurge_dev` | Strong password + `sslmode=require` in cloud |
+| **ClickHouse** | `CLICKHOUSE_HOST` / `CLICKHOUSE_PORT` | `clickhouse` / `8123` | Managed host (unused if `ANALYTICS_BACKEND=postgres`) |
+| | `CLICKHOUSE_DB` / `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD` | `geosurge_olap` / `geosurge` / `geosurge_dev` | Strong password + HTTPS (`8443`) in cloud |
+| **Kafka & Lakehouse** | `KAFKA_BOOTSTRAP_SERVERS` | `kafka:9092` | Broker list (`${NODE_A_IP}:29092` in LAN) |
+| | `ICEBERG_REST_URI` | `http://iceberg-rest:8181` | Managed catalog URI or `http://iceberg-rest:8181` |
+| | `S3_ENDPOINT` / `AWS_REGION` / `S3_BUCKET` | `http://seaweedfs-s3:8333` / `us-east-1` / `geosurge-warehouse` | Cloud S3/R2 endpoint or SeaweedFS |
+| | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | `geosurge_admin` / `geosurge_secret_key` | Scoped IAM key or Workload Identity |
+| **Services & Ops** | `ENGINE_URL` / `API_BASE_URL` / `AD_SANDBOX_URL` | `http://engine:8000` / `http://engine:8000` / `http://ad-sandbox:8001` | Internal or HTTPS URLs |
+| | `ALERT_WEBHOOK_URL` / `APPROVAL_WEBHOOK_URL` | *(empty)* | Optional Slack/Discord/WhatsApp ops alerts & 1-click boost approvals |
+| **ML Cold-Start** | `COLD_START_MIN_HISTORY_DAYS` | `14` | Days of POS history required before switching from Physics Prior to LightGBM |
+| **Live Ad APIs** | `META_AD_ACCOUNT_ID` / `META_SYSTEM_USER_TOKEN` | *(empty)* | Required only when `WEBHOOK_TARGET_MODE=live` |
+| | `GOOGLE_ADS_CUSTOMER_ID` / `GOOGLE_ADS_DEVELOPER_TOKEN` / `GOOGLE_ADS_REFRESH_TOKEN` | *(empty)* | Required only when `WEBHOOK_TARGET_MODE=live` |
+
+---
+
+## 6.6 CI/CD, Schema Migrations & Backup Runbook
+
+1. **Automated CI Gate (`.github/workflows/ci.yml`):** Runs on every push and PR:
+   * `ruff check .` + `ruff format --check .`
+   * `pytest tests/test_shared_schemas.py tests/test_forecasting_pipeline.py tests/test_hysteresis_and_holdout.py -v` (blocks merge if Control-group leakage `> 0%` or hysteresis gap fails).
+   * Validates Docker image builds for `ingestion`, `engine`, `ad_sandbox`, and `dashboard`.
+2. **Zero-Downtime Schema Migrations:** Run `alembic upgrade head` in a pre-deploy step before rolling out new `engine/` containers; keep ClickHouse (`01_init_olap.sql`) and Iceberg (`init_tables.sql`) DDL strictly additive (`IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
+3. **Backup & Disaster Recovery (Path A VM):**
+   * **Daily Postgres Snapshot:** Cron `pg_dump -Fc geosurge_oltp` compressed and uploaded to off-box S3/object storage (7-day daily + 4-week weekly retention).
+   * **Lakehouse & Model Artifacts:** Sync `seaweedfs_data` / `s3://geosurge-warehouse/models/` to off-box S3/R2 so trained LightGBM models and Iceberg tables survive VM loss; ClickHouse serving tables (`gold_demand_scores`, `hourly_actuals`) are fully reproducible from Iceberg Gold.
+
