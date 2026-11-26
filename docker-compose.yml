@@ -1,0 +1,292 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # ============================================================================
+  # CORE PROFILE (Kafka 4.4 KRaft, SeaweedFS S3, Iceberg REST, ClickHouse, Postgres 17)
+  # ============================================================================
+  kafka:
+    image: apache/kafka:4.4.0
+    container_name: geosurge-kafka
+    profiles: ["core", "full"]
+    restart: unless-stopped
+    mem_limit: 1200m
+    cpus: "1.0"
+    logging: *default-logging
+    ports:
+      - "29092:29092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,EXTERNAL://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xms384m -Xmx768m"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+      start_period: 25s
+    networks:
+      - geosurge-net
+
+  kafka-init:
+    image: apache/kafka:4.4.0
+    container_name: geosurge-kafka-init
+    profiles: ["core", "full"]
+    restart: "no"
+    mem_limit: 256m
+    cpus: "0.25"
+    logging: *default-logging
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    volumes:
+      - ./infra/kafka/init_topics.sh:/init_topics.sh:ro
+    entrypoint: ["/bin/bash", "/init_topics.sh"]
+    networks:
+      - geosurge-net
+
+  seaweedfs-s3:
+    image: chrislusf/seaweedfs:3.85
+    container_name: geosurge-seaweedfs-s3
+    profiles: ["core", "full"]
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: "0.5"
+    logging: *default-logging
+    # Intentionally do NOT publish SeaweedFS internal volume port :8080 to host (avoids Airflow clash)
+    ports:
+      - "8333:8333"
+    command:
+      - server
+      - -dir=/data
+      - -s3
+      - -s3.port=8333
+      - -s3.config=/etc/seaweedfs/s3_config.json
+      - -master.volumeSizeLimitMB=256
+      - -volume.max=16
+    volumes:
+      - ./infra/seaweedfs/s3_config.json:/etc/seaweedfs/s3_config.json:ro
+      - seaweedfs_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:9333/cluster/status || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - geosurge-net
+
+  seaweedfs-init:
+    image: amazon/aws-cli:2.22.0
+    container_name: geosurge-seaweedfs-init
+    profiles: ["core", "full"]
+    restart: "no"
+    mem_limit: 192m
+    cpus: "0.25"
+    logging: *default-logging
+    depends_on:
+      seaweedfs-s3:
+        condition: service_healthy
+    environment:
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://seaweedfs-s3:8333}
+      S3_BUCKET: ${S3_BUCKET:-geosurge-warehouse}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-geosurge_admin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-geosurge_secret_key}
+    volumes:
+      - ./infra/seaweedfs/init_bucket.sh:/init_bucket.sh:ro
+    entrypoint: ["/bin/sh", "/init_bucket.sh"]
+    networks:
+      - geosurge-net
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: geosurge-postgres
+    profiles: ["core", "full"]
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: "0.5"
+    logging: *default-logging
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-geosurge_oltp}
+      POSTGRES_USER: ${POSTGRES_USER:-geosurge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-geosurge_dev}
+      TZ: UTC
+    volumes:
+      - ./infra/postgres/00_create_databases.sh:/docker-entrypoint-initdb.d/00_create_databases.sh:ro
+      - ./infra/postgres/01_init_oltp.sql:/docker-entrypoint-initdb.d/01_init_oltp.sql:ro
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-geosurge} -d ${POSTGRES_DB:-geosurge_oltp}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - geosurge-net
+
+  iceberg-rest:
+    image: tabulario/iceberg-rest:1.6.0
+    container_name: geosurge-iceberg-rest
+    profiles: ["core", "full"]
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: "0.5"
+    logging: *default-logging
+    ports:
+      - "8181:8181"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seaweedfs-init:
+        condition: service_completed_successfully
+    environment:
+      CATALOG_WAREHOUSE: s3://${S3_BUCKET:-geosurge-warehouse}/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: ${S3_ENDPOINT:-http://seaweedfs-s3:8333}
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+      CATALOG_CATALOG__IMPL: org.apache.iceberg.jdbc.JdbcCatalog
+      CATALOG_URI: jdbc:postgresql://${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/iceberg_meta
+      CATALOG_JDBC_USER: ${POSTGRES_USER:-geosurge}
+      CATALOG_JDBC_PASSWORD: ${POSTGRES_PASSWORD:-geosurge_dev}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-geosurge_admin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-geosurge_secret_key}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8181/v1/config >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - geosurge-net
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.10-alpine
+    container_name: geosurge-clickhouse
+    profiles: ["core", "full"]
+    restart: unless-stopped
+    mem_limit: 1536m
+    cpus: "1.5"
+    logging: *default-logging
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-geosurge_olap}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-geosurge}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-geosurge_dev}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - ./infra/clickhouse/01_init_olap.sql:/docker-entrypoint-initdb.d/01_init_olap.sql:ro
+      - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:8123/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - geosurge-net
+
+  # ============================================================================
+  # STREAMING PROFILE (Ingestion Producers + PySpark 4.1.4 Bronze Lakehouse)
+  # ============================================================================
+  ingestion:
+    build:
+      context: .
+      dockerfile: ingestion/Dockerfile
+    container_name: geosurge-ingestion
+    profiles: ["streaming", "full"]
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: "0.5"
+    logging: *default-logging
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      ENGINE_URL: ${ENGINE_URL:-http://engine:8000}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-dev-internal-token-change-me}
+      WEATHER_POLL_INTERVAL_SEC: "900"
+      EVENTS_POLL_INTERVAL_SEC: "3600"
+      POS_EMIT_INTERVAL_SEC: "5"
+    networks:
+      - geosurge-net
+
+  spark-runner:
+    build:
+      context: .
+      dockerfile: lakehouse/Dockerfile
+    container_name: geosurge-spark-runner
+    profiles: ["streaming", "full"]
+    restart: unless-stopped
+    mem_limit: 2560m
+    cpus: "2.0"
+    logging: *default-logging
+    ports:
+      - "4040:4040"
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      iceberg-rest:
+        condition: service_healthy
+      seaweedfs-init:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      ICEBERG_REST_URI: ${ICEBERG_REST_URI:-http://iceberg-rest:8181}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://seaweedfs-s3:8333}
+      S3_BUCKET: ${S3_BUCKET:-geosurge-warehouse}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-geosurge_admin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-geosurge_secret_key}
+      CLICKHOUSE_HOST: ${CLICKHOUSE_HOST:-clickhouse}
+      CLICKHOUSE_PORT: ${CLICKHOUSE_PORT:-8123}
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-geosurge_olap}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-geosurge}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-geosurge_dev}
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - local[2]
+      - --driver-memory
+      - 1536m
+      - --conf
+      - spark.sql.shuffle.partitions=6
+      - /app/lakehouse/stream_kafka_to_bronze.py
+    networks:
+      - geosurge-net
+
+volumes:
+  kafka_data:
+  seaweedfs_data:
+  postgres_data:
+  clickhouse_data:
+
+networks:
+  geosurge-net:
+    driver: bridge
