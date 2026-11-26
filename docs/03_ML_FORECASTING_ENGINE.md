@@ -116,9 +116,10 @@ A raw prediction of `240 orders/hr` means nothing without knowing whether `235` 
 To allow new customers or newly added pin codes to launch immediately without waiting 90 days for historical POS logs:
 * Before running LightGBM inference for a pin code $p$, `forecasting/score.py` checks observed non-null history depth in `silver.spatiotemporal_hourly`.
 * **If history `< 14` days (`scoring_mode = "COLD_START_PRIOR"`, `model_version = "cold_start_prior_v1"`):**
-  * Evaluates the deterministic exogenous lift curves in `shared/causal_demand.py` ($M_{\text{rain}}, M_{\text{heat}}, M_{\text{aqi}}, M_{\text{event}}$) directly against live/forecast weather, AQI, and local events (`exogenous_lift_pct = (M_rain * M_heat * M_aqi * M_event - 1.0) * 100`).
-  * Applies the exact same volume-damped `0–100` `spike_score` formula, `recommended_multiplier`, and analytic per-factor driver attributions (`top_drivers_json` + `primary_driver_category`), so downstream hysteresis, SKU routing, and dashboards operate identically on Day 1.
-* **Automatic Handoff:** Once a pin accumulates `>= 14` days of observed POS data and a trained LightGBM artifact exists, `score.py` automatically transitions that pin to `scoring_mode = "LGBM"` on the next scoring cycle.
+  * Computes both the neutral counterfactual baseline and exogenous forecast directly via `shared/causal_demand.py`:
+    $$\hat{y}_{\text{base}} = B_p \cdot S_{\text{hour}}(h_{\text{IST}}) \cdot S_{\text{dow}}(d_{\text{IST}}), \qquad \hat{y}_{\text{actual}} = \hat{y}_{\text{base}} \cdot M_{\text{rain}} \cdot M_{\text{heat}} \cdot M_{\text{aqi}} \cdot M_{\text{event}}$$
+  * Populates `counterfactual_baseline_orders = y_base`, `predicted_orders = y_actual`, `exogenous_lift_pct = ((y_actual - y_base) / max(y_base, 10.0)) * 100`, volume damping $w_{\text{vol}} = \min(1.0,\ \hat{y}_{\text{actual}} / 60.0)$, `0–100` `spike_score`, `recommended_multiplier`, and analytic per-factor driver attributions (`top_drivers_json` + `primary_driver_category`) into both Iceberg `gold.demand_predictions` and ClickHouse `gold_demand_scores`.
+* **Automatic Handoff:** Once a pin accumulates `>= 14` days of observed POS data and a trained LightGBM artifact exists, `score.py` automatically transitions that pin to `scoring_mode = "LGBM"` on the next scoring cycle. *(Because Step 3.1 backfills 90 days for all 30 pins, `tests/test_forecasting_pipeline.py` verifies this handoff using an explicit synthetic `< 14`-day Silver fixture.)*
 
 ---
 

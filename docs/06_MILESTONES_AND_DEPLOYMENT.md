@@ -163,7 +163,7 @@ geosurge-demand-ad-engine/
 
 #### Step 3.2: 30-Feature Builder, Counterfactual LightGBM Trainer & SHAP Scorer `[BENCHMARK]`
 * **Files:** `forecasting/features.py`, `forecasting/train.py`, `forecasting/score.py`, `tests/test_forecasting_pipeline.py`.
-* **Verification Gate:** Run `python -m forecasting.train` then `python -m forecasting.score --horizon-hours 24` then `pytest tests/test_forecasting_pipeline.py -v`. Assert holdout WAPE `< 12.0%`, Precision@Top-10% `> 0.80` (beating seasonal naive baseline), valid `top_drivers_json` + `primary_driver_category` SHAP output, Cold-Start Prior fallback for pins with `< 14` days history, and `720` scored rows (30 pins × 24h) synced to ClickHouse `gold_demand_scores`.
+* **Verification Gate:** Run `python -m forecasting.train` then `python -m forecasting.score --horizon-hours 24` then `pytest tests/test_forecasting_pipeline.py -v`. Assert holdout WAPE `< 12.0%`, Precision@Top-10% `> 0.80` (beating seasonal naive baseline), valid `top_drivers_json` + `primary_driver_category` SHAP output, `720` scored rows (30 pins × 24h) synced to ClickHouse `gold_demand_scores`, AND an explicit **synthetic `< 14`-day Silver history unit fixture** (since Step 3.1 backfills 90 days for all 30 pins) asserting `COLD_START_PRIOR` populates `predicted_orders`, `counterfactual_baseline_orders`, `spike_score`, and auto-switches to `LGBM` at `>= 14` days.
 * **Benchmark to Log:** Holdout WAPE, RMSE, Precision@Top-10% vs. Seasonal Naive Baseline.
 * **Commit:** `ml(forecasting): implement 30-feature counterfactual LightGBM trainer, SHAP scorer and cold-start prior [Step 3.2]`
 
@@ -173,18 +173,18 @@ geosurge-demand-ad-engine/
 * **Commit:** `feat(dags): add Airflow 3.4.0 hourly medallion-scoring and weekly retrain-compact DAGs [Step 3.3]`
 
 #### Step 3.4: FastAPI Core REST API & PostgreSQL 17 OLTP Layer (`engine/`)
-* **Files:** `engine/Dockerfile`, `engine/main.py`, `engine/config.py`, `engine/migrations/*` (Alembic), `engine/db/{postgres,clickhouse,analytics_repo,models}.py`, `engine/routers/{spikes,rules,approvals,ingest,webhooks,analytics,system,internal}.py`, `infra/postgres/02_cloud_lite_olap.sql`, `serving` profile in `docker-compose.yml`.
-* **Verification Gate:** `alembic upgrade head` exits `0`; `curl -sf http://localhost:8000/openapi.json` returns valid OpenAPI 3.1 spec; `GET /api/v1/geo/heatmap` returns all 30 pin codes; `GET /metrics` serves Prometheus metrics; `POST /api/v1/ingest/orders` normalizes Shopify/Petpooja/UrbanPiper payloads; `POST /api/v1/ingest/store-capacity` updates utilization & ETA; CRUD lifecycle on `/api/v1/rules` enforces `X-API-Key` and `reset_threshold <= trigger_threshold - 10`; `APP_ENV=production` rejects default dev secrets at startup.
+* **Files:** `engine/Dockerfile` (includes `confluent-kafka` for `POST /api/v1/ingest/orders`), `engine/main.py`, `engine/config.py`, `engine/migrations/*` (Alembic), `engine/db/{postgres,clickhouse,analytics_repo,models}.py`, `engine/routers/{spikes,rules,approvals,ingest,webhooks,analytics,system,internal}.py`, `infra/postgres/02_cloud_lite_olap.sql`, `serving` profile in `docker-compose.yml`.
+* **Verification Gate:** `alembic upgrade head` exits `0`; `curl -sf http://localhost:8000/openapi.json` returns valid OpenAPI 3.1 spec; `GET /api/v1/geo/heatmap` returns all 30 pin codes; `GET /metrics` serves Prometheus metrics; `POST /api/v1/ingest/orders` verifies vendor HMACs (`X-Shopify-Hmac-Sha256` / Petpooja / UrbanPiper) & normalizes payloads; `POST /api/v1/ingest/store-capacity` updates utilization, ETA & `capacity_updated_at_utc`; CRUD lifecycle on `/api/v1/rules` and `/api/v1/approvals/*/decision` enforces `X-API-Key` (or signed callback) and `reset_threshold <= trigger_threshold - 10`; `APP_ENV=production` rejects default dev secrets at startup.
 * **Commit:** `api(engine): implement FastAPI serving layer, POS/capacity ingest, approvals and OLTP models [Step 3.4]`
 
 #### Step 3.5: Hysteresis State Machine, Supply Circuit Breaker, Graduated Autonomy & Ad Sandbox `[BENCHMARK]`
 * **Files:** `engine/services/{hysteresis.py, adapters.py, dispatcher.py}`, `ad_sandbox/{Dockerfile, main.py}`, `tests/test_hysteresis_and_holdout.py`.
 * **Verification Gate:** `pytest tests/test_hysteresis_and_holdout.py -v` passes:
-  1. Verifies `IDLE` → `BOOST_ACTIVE` → `COOLDOWN` → `IDLE` without flapping inside deadband.
+  1. Verifies `IDLE` → `BOOST_ACTIVE` → `COOLDOWN` → `IDLE` without flapping inside deadband and that `BOOST_RESET` preserves the active `sku_theme` in its payload before clearing state.
   2. Verifies **0.00% Control-group leakage** (all 15 Control pins log `SUPPRESSED_CONTROL`, zero webhooks dispatched, zero approvals queued).
-  3. Verifies daily IST spend cap logs `SUPPRESSED_BUDGET_CAP` and **Supply/ETA Circuit Breaker** logs `SUPPRESSED_SUPPLY_CONSTRAINED` (resetting active boosts on store saturation and recommending only `TREATMENT` spillover pins).
-  4. Verifies **Driver-to-SKU routing** (`driver_filter` → `sku_theme` payload) and **Graduated Autonomy** (`SHADOW` logs `SHADOW_SIMULATED` with zero webhooks; `APPROVAL_REQUIRED` queues & activates on approve or expires cleanly on TTL).
-  5. Verifies `ad_sandbox` rejects tampered HMAC signatures (`401`) and deduplicates replayed `Idempotency-Key` (`200 deduplicated=true`).
+  3. Verifies daily IST spend cap logs `SUPPRESSED_BUDGET_CAP`, **Supply/ETA Circuit Breaker** logs `SUPPRESSED_SUPPLY_CONSTRAINED` (resetting active boosts and recommending only `TREATMENT` spillover pins), AND stale OMS telemetry (`> 45 min`) expires cleanly back to derived velocity.
+  4. Verifies **Driver-to-SKU routing** (`driver_filter` → `sku_theme` payload), **Graduated Autonomy** (`SHADOW` logs `SHADOW_SIMULATED`; `APPROVAL_REQUIRED` locks `pin_code_state FOR UPDATE`, activates on approve, and suppresses re-queuing on `REJECT`/`EXPIRED`), and Outbox Sweeper 60s lease prevents concurrent mid-retry duplicates.
+  5. Verifies `ad_sandbox` rejects tampered HMAC signatures (`401`), maps SKU-themed adsets back to canonical `META:{pin}` / `GOOGLE:{pin}` keys cleanly, and deduplicates replayed `Idempotency-Key` (`200 deduplicated=true`).
 * **Benchmark to Log:** Hysteresis + HMAC dispatch p95 latency & Control-group leakage rate (`0.00%`).
 * **Commit:** `api(engine): add hysteresis, supply circuit breaker, SKU routing, approvals and Ad Sandbox [Step 3.5]`
 
@@ -238,7 +238,11 @@ Set static LAN IPs in `.env` on all three teammates' laptops (`NODE_A_IP=192.168
      * Reverse-proxies `/` → `dashboard:8501` (preserving WebSocket upgrades for Streamlit `/_stcore/stream`).
      * Reverse-proxies `/api/*` + `/docs` + `/openapi.json` → `engine:8000`.
      * Explicitly denies external access to internal/metrics routes (`respond /internal/* 403`, `respond /metrics 403`).
-  4. **Memory-Safe Hourly Scheduling on 16 GB VMs:** Instead of running Airflow 3's `3 GB` stack 24/7 on a single 16 GB VM, schedule a lightweight host `systemd` timer (or `ofelia`/cron container) at minute `:05` hourly to invoke `batch_medallion_silver_gold.py --lookback-hours 6`, `forecasting/score.py --horizon-hours 24`, and `POST http://127.0.0.1:8000/internal/evaluate-now`. Keep Airflow 3 enabled on `>= 24 GB` hosts or managed Airflow.
+  4. **Memory-Safe Hourly Scheduling on 16 GB VMs:** Instead of keeping Airflow 3's `3 GB` daemons running 24/7 on a single 16 GB VM, schedule a lightweight host `systemd` timer at minute `:05` hourly to invoke the exact containerized runtimes (so `lightgbm`/`shap`/`pyiceberg` run inside the built `dags/Dockerfile` image, not on the bare Ubuntu host):
+     * `docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T spark-runner spark-submit lakehouse/batch_medallion_silver_gold.py --lookback-hours 6`
+     * `docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile ml-batch run --rm --no-deps --entrypoint "" airflow-scheduler python -m forecasting.score --horizon-hours 24`
+     * `curl -sf -X POST -H "X-Internal-Token: ${INTERNAL_SERVICE_TOKEN}" http://127.0.0.1:8000/internal/evaluate-now`
+     Keep the full Airflow 3 stack running 24/7 on `>= 24 GB` hosts or managed Airflow.
 
 ### Path B: Zero-Cost Split PaaS ("Cloud-Lite" Mode — `$0/month`, Decision #4 Resolved)
 Best for an always-on public portfolio URL with zero VM upkeep:
@@ -282,7 +286,9 @@ Every deployment target (Local, LAN, Path A, Path B, Path C) consumes this exact
 | | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | `geosurge_admin` / `geosurge_secret_key` | Scoped IAM key or Workload Identity |
 | **Services & Ops** | `ENGINE_URL` / `API_BASE_URL` / `AD_SANDBOX_URL` | `http://engine:8000` / `http://engine:8000` / `http://ad-sandbox:8001` | Internal or HTTPS URLs |
 | | `ALERT_WEBHOOK_URL` / `APPROVAL_WEBHOOK_URL` | *(empty)* | Optional Slack/Discord/WhatsApp ops alerts & 1-click boost approvals |
-| **ML Cold-Start** | `COLD_START_MIN_HISTORY_DAYS` | `14` | Days of POS history required before switching from Physics Prior to LightGBM |
+| | `SLACK_SIGNING_SECRET` | *(empty)* | Required if using signed Slack 1-click approval callbacks |
+| | `SHOPIFY_WEBHOOK_SECRET` / `PETPOOJA_WEBHOOK_SECRET` / `URBANPIPER_WEBHOOK_SECRET` | *(empty)* | Required per enabled live POS webhook vendor |
+| **ML & Supply** | `COLD_START_MIN_HISTORY_DAYS` / `SUPPLY_TELEMETRY_TTL_MINUTES` | `14` / `45` | Cold-Start Prior handoff threshold & OMS capacity telemetry expiry |
 | **Live Ad APIs** | `META_AD_ACCOUNT_ID` / `META_SYSTEM_USER_TOKEN` | *(empty)* | Required only when `WEBHOOK_TARGET_MODE=live` |
 | | `GOOGLE_ADS_CUSTOMER_ID` / `GOOGLE_ADS_DEVELOPER_TOKEN` / `GOOGLE_ADS_REFRESH_TOKEN` | *(empty)* | Required only when `WEBHOOK_TARGET_MODE=live` |
 

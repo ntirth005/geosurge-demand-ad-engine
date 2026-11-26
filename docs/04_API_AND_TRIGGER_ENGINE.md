@@ -8,7 +8,7 @@
 
 ## 4.1 FastAPI Service Architecture (`engine/`)
 
-`engine/` runs on `engine:8000` (Python 3.12, FastAPI 0.115+, Uvicorn, SQLAlchemy 2.0 async + `asyncpg`, `clickhouse-connect`, `httpx`).
+`engine/` runs on `engine:8000` (Python 3.12, FastAPI 0.115+, Uvicorn, SQLAlchemy 2.0 async + `asyncpg`, `clickhouse-connect`, `httpx`, plus `confluent-kafka` producer for `POST /api/v1/ingest/orders` in `DEPLOYMENT_MODE=full`).
 
 ```text
 engine/
@@ -91,6 +91,9 @@ CREATE TABLE IF NOT EXISTS pin_code_state (
     live_capacity_utilization_pct NUMERIC(5,2) NOT NULL DEFAULT 0.00,
     live_rider_eta_min INT NOT NULL DEFAULT 15,
     is_store_unserviceable BOOLEAN NOT NULL DEFAULT FALSE,
+    capacity_updated_at_utc TIMESTAMPTZ,         -- OMS telemetry TTL anchor (expires after 45 min)
+    approval_suppressed_rule_id UUID REFERENCES ad_rules(rule_id),
+    approval_suppressed_until_utc TIMESTAMPTZ,   -- Prevents re-pinging after REJECT/EXPIRED
     state_seq INT NOT NULL DEFAULT 0,
     last_billed_hour_utc TIMESTAMPTZ,
     state_entered_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -131,6 +134,7 @@ CREATE TABLE IF NOT EXISTS webhook_audit_logs (
     response_body JSONB,
     attempt_count INT NOT NULL DEFAULT 0,
     delivery_status VARCHAR(24) NOT NULL CHECK (delivery_status IN ('PENDING', 'DELIVERED', 'FAILED', 'SUPPRESSED')),
+    lease_until_utc TIMESTAMPTZ,                 -- Outbox worker lease preventing concurrent mid-retry sweeps
     latency_ms INT,
     created_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -199,9 +203,9 @@ Auto-documented at `GET http://localhost:8000/docs` and `GET http://localhost:80
 | `DELETE /api/v1/rules/{rule_id}` | Delete rule (blocked if currently active) | `rule_id` | `204 No Content` or `409 Conflict` |
 | `POST /api/v1/rules/evaluate` | UI-safe trigger for immediate rule evaluation pass (Streamlit / Next.js View 2) | — | `{evaluated_pins, boosts_started, boosts_reset, approvals_queued, shadow_simulated, suppressed_control, suppressed_budget, suppressed_supply}` |
 | `GET /api/v1/approvals` | List `PENDING` / recent human-in-the-loop boost proposals | `status=PENDING`, `city_id` | `{items: [PendingApprovalOut]}` |
-| `POST /api/v1/approvals/{approval_id}/decision` | 1-click approve or reject a queued boost (validates TTL not expired before activating `BOOST_ACTIVE`) | `{decision: "APPROVE"|"REJECT", decided_by}` | `200 OK` (`PendingApprovalOut`) or `410 Gone` if expired |
-| `POST /api/v1/ingest/orders` | Plug-and-play live POS order ingestion (`source=native|shopify|petpooja|urbanpiper`) → Kafka `orders.pos.stream` | Header `X-API-Key`, vendor order JSON | `202 Accepted` `{ingested_count, order_ids}` |
-| `POST /api/v1/ingest/store-capacity` | Dark-store capacity, rider ETA & unserviceable status feed for Supply Circuit Breaker | Header `X-API-Key`, `{pin_code, utilization_pct?, rider_eta_min?, is_unserviceable?}` | `200 OK` `{pin_code, updated_at_utc}` |
+| `POST /api/v1/approvals/{approval_id}/decision` | 1-click approve or reject a queued boost (locks `pending_boost_approvals` + `pin_code_state FOR UPDATE`, verifies `PENDING`, TTL & `IDLE`) | Header `X-API-Key` (UI/BFF) OR signed Slack/WhatsApp callback (`X-Slack-Signature` / HMAC action token); `{decision: "APPROVE"|"REJECT", decided_by}` | `200 OK` (`PendingApprovalOut`), `409 Conflict` if not `IDLE`, or `410 Gone` if expired |
+| `POST /api/v1/ingest/orders` | Plug-and-play live POS order ingestion (`source=native|shopify|petpooja|urbanpiper`) → Kafka `orders.pos.stream` (`cloud_lite`: Postgres mirror) | Vendor HMAC (`X-Shopify-Hmac-Sha256` / Petpooja / UrbanPiper secret) or `X-API-Key` (`native`), vendor order JSON | `202 Accepted` `{ingested_count, order_ids}` |
+| `POST /api/v1/ingest/store-capacity` | Dark-store capacity, rider ETA & unserviceable status feed (sets `capacity_updated_at_utc`; auto-expires after 45 min) | Header `X-API-Key`, `{pin_code, utilization_pct?, rider_eta_min?, is_unserviceable?}` | `200 OK` `{pin_code, capacity_updated_at_utc}` |
 | `GET /api/v1/webhooks/logs` | Paginated audit trail + HMAC & status | `city_id`, `action`, `delivery_status`, `limit=50` | `{total, items: [WebhookAuditOut]}` |
 | `POST /api/v1/webhooks/replay` | Re-dispatch a `FAILED` webhook audit entry using original `idempotency_key` | `{log_id}` | `200 OK` (`WebhookAuditOut`) |
 | `GET /api/v1/webhooks/sandbox-campaigns` | Proxy `ad-sandbox:8001/sandbox/campaigns` for dashboard View 3 | — | `{campaigns: [SandboxCampaignOut]}` |
@@ -222,8 +226,8 @@ Evaluated per pin code inside a single Postgres transaction (`SELECT ... FROM pi
    If `cohort == 'CONTROL'` and `spike_score >= rule.trigger_threshold`:
    * DO NOT transition state to `BOOST_ACTIVE`, DO NOT queue approvals, and DO NOT invoke webhook dispatcher.
    * Write `webhook_audit_logs` row with `action = 'SUPPRESSED_CONTROL'`, `delivery_status = 'SUPPRESSED'`, `applied_multiplier = 1.00`.
-3. **Dark-Store Supply & Rider-ETA Circuit Breaker:**
-   Compute `effective_utilization_pct = max(pin_code_state.live_capacity_utilization_pct, (hot_orders_15m * 4.0 / dark_store_capacity_hr) * 100)`. A pin is **supply-constrained** if `is_store_unserviceable == TRUE` OR `effective_utilization_pct >= max_capacity_utilization_pct` (default `85%`) OR `live_rider_eta_min > max_rider_eta_min` (default `35 min`):
+3. **Dark-Store Supply & Rider-ETA Circuit Breaker (with OMS Telemetry Expiry):**
+   External OMS fields (`live_capacity_utilization_pct`, `live_rider_eta_min`, `is_store_unserviceable`) are valid ONLY while fresh (`capacity_updated_at_utc IS NOT NULL AND NOW() - capacity_updated_at_utc <= INTERVAL '45 minutes'`, configurable via `SUPPLY_TELEMETRY_TTL_MINUTES`). Once expired, `engine/` ignores stale OMS values and evaluates purely against derived velocity (`derived_utilization_pct = (hot_orders_15m * 4.0 / dark_store_capacity_hr) * 100`, default ETA `15 min`, `is_store_unserviceable = FALSE`) so a silent OMS feed can never permanently trip-lock a pin. A pin is **supply-constrained** if `(oms_fresh AND is_store_unserviceable)` OR `max(oms_util_if_fresh, derived_utilization_pct) >= max_capacity_utilization_pct` (default `85%`) OR `(oms_fresh AND live_rider_eta_min > max_rider_eta_min)` (default `35 min`):
    * If `IDLE` and surging: log `action = 'SUPPRESSED_SUPPLY_CONSTRAINED'`, `delivery_status = 'SUPPRESSED'`, keep `IDLE`, and include any spare-capacity (`< 70%`) adjacent `TREATMENT` pin from `spillover_pin_codes` in `response_body.recommended_spillover_pins` (never referencing `CONTROL` pins).
    * If already `BOOST_ACTIVE`: log `SUPPRESSED_SUPPLY_CONSTRAINED` and immediately transition `BOOST_ACTIVE` → `COOLDOWN` (`BOOST_RESET`) so paid ads stop driving unfulfillable orders.
 4. **Daily IST Spend Cap Guardrail (Hourly Accrual × Platforms):**
@@ -232,16 +236,21 @@ Evaluated per pin code inside a single Postgres transaction (`SELECT ... FROM pi
    * When `IDLE` and `committed_spend_inr + delta_cost > daily_cap_inr`, log `action = 'SUPPRESSED_BUDGET_CAP'`, `delivery_status = 'SUPPRESSED'`, and keep state `IDLE`.
    * When already `BOOST_ACTIVE` and `current_hour_utc > last_billed_hour_utc`, accrue `delta_cost` if within cap (recording `hourly_ad_spend` in ClickHouse); if `committed_spend_inr + delta_cost > daily_cap_inr`, log `SUPPRESSED_BUDGET_CAP` and transition `BOOST_ACTIVE` → `COOLDOWN` (`BOOST_RESET`) so spending stops immediately.
 5. **Graduated Autonomy Execution Modes (`SHADOW` / `APPROVAL_REQUIRED` / `AUTONOMOUS`):**
-   When an `IDLE` `TREATMENT` pin passes Supply and Budget guardrails with `spike_score >= rule.trigger_threshold`:
+   First, if `approval_suppressed_until_utc` is set and `spike_score < rule.reset_threshold` (or `NOW() >= approval_suppressed_until_utc`), clear `approval_suppressed_until_utc = NULL` and `approval_suppressed_rule_id = NULL`. When an `IDLE` `TREATMENT` pin passes Supply and Budget guardrails with `spike_score >= rule.trigger_threshold`:
    * **`SHADOW`:** Keep `current_state = 'IDLE'`, do NOT accrue spend or call ad APIs, and write `webhook_audit_logs` with `action = 'SHADOW_SIMULATED'`, `delivery_status = 'SUPPRESSED'`, recording the exact payload and projected spend for risk-free pilot evaluation.
-   * **`APPROVAL_REQUIRED`:** Insert a row into `pending_boost_approvals` (`status = 'PENDING'`, `expires_at_utc = NOW() + approval_ttl_minutes`, deduplicating if an unexpired `PENDING` approval already exists for `(pin_code, rule_id)`), log `action = 'APPROVAL_PENDING'`, and notify `APPROVAL_WEBHOOK_URL` (Slack/WhatsApp 1-click card). Only upon `POST /api/v1/approvals/{approval_id}/decision` with `decision = 'APPROVE'` before expiry (after re-verifying supply & budget guardrails) does the pin transition `IDLE` → `BOOST_ACTIVE` and dispatch `BOOST_START`. Expired rows are marked `EXPIRED` by the background sweeper.
-   * **`AUTONOMOUS`:** Transition directly `IDLE` → `BOOST_ACTIVE`: increment `state_seq`, set `active_multiplier = min(recommended_multiplier, rule.max_multiplier)` and `active_sku_theme = rule.target_sku_theme`, record `last_billed_hour_utc` and initial `delta_cost` in `daily_spend_ledger`, persist audit intent (`delivery_status = 'PENDING'`), commit transaction to release the Postgres row lock, then dispatch `BOOST_START` webhook asynchronously (also syncing spend into ClickHouse `geosurge_olap.hourly_ad_spend`).
-6. **Locked Mid-Boost State, Reset & Cooldown:**
+   * **`APPROVAL_REQUIRED`:** If `approval_suppressed_rule_id == rule.rule_id AND NOW() < approval_suppressed_until_utc` (from a recent `REJECT` or `EXPIRED`), skip silently without re-pinging `APPROVAL_WEBHOOK_URL`. Otherwise insert a row into `pending_boost_approvals` (`status = 'PENDING'`, `expires_at_utc = NOW() + approval_ttl_minutes`, deduplicating if an unexpired `PENDING` approval already exists for `(pin_code, rule_id)`), log `action = 'APPROVAL_PENDING'`, and notify `APPROVAL_WEBHOOK_URL` (Slack/WhatsApp 1-click card).
+     * **`POST /api/v1/approvals/{approval_id}/decision` Locking & State Rules:** Executes inside a single Postgres transaction locking `pending_boost_approvals FOR UPDATE` and `pin_code_state FOR UPDATE`. Validates `approval.status == 'PENDING'`, `NOW() < expires_at_utc` (else `410 Gone`), and `pin_code_state.current_state == 'IDLE'` (else `409 Conflict`).
+     * On **`REJECT`** (or on sweeper **`EXPIRED`**): set `pin_code_state.approval_suppressed_rule_id = approval.rule_id` and `approval_suppressed_until_utc = NOW() + rule.cooldown_minutes` so the same surge does not re-queue on the next evaluation cycle.
+     * On **`APPROVE`**: re-verify Supply and Budget Cap guardrails, then transition `IDLE` → `BOOST_ACTIVE`, set `lease_until_utc = NOW() + INTERVAL '60 seconds'` on the `PENDING` audit row, commit lock release, and dispatch `BOOST_START`.
+   * **`AUTONOMOUS`:** Transition directly `IDLE` → `BOOST_ACTIVE`: increment `state_seq`, set `active_multiplier = min(recommended_multiplier, rule.max_multiplier)` and `active_sku_theme = rule.target_sku_theme`, record `last_billed_hour_utc` and initial `delta_cost` in `daily_spend_ledger`, persist audit intent (`delivery_status = 'PENDING'`, `lease_until_utc = NOW() + INTERVAL '60 seconds'`), commit transaction to release the Postgres row lock, then dispatch `BOOST_START` webhook asynchronously (also syncing spend into ClickHouse `geosurge_olap.hourly_ad_spend`).
+6. **Locked Mid-Boost State, Reset & Cooldown (Preserve `sku_theme` for `BOOST_RESET`):**
    * **While `BOOST_ACTIVE` (No Mid-Boost Churn):** `active_multiplier` and `active_sku_theme` remain **locked** until `COOLDOWN` (no mid-boost `BOOST_UPDATE` webhooks); only hourly spend accrual, Supply Circuit Breaker checks, and `reset_threshold` / cap checks occur.
-   * **`BOOST_ACTIVE` → `COOLDOWN`:** Triggered when `spike_score < active_rule.reset_threshold` (at least 10 points below trigger threshold to eliminate bid flapping), when the daily IST spend cap is exceeded, OR when the Supply Circuit Breaker fires. Increment `state_seq`, reset `active_multiplier = 1.00`, clear `active_sku_theme`, set `cooldown_until_utc = NOW() + active_rule.cooldown_minutes`, commit row lock release, then dispatch `BOOST_RESET` webhook asynchronously.
+   * **`BOOST_ACTIVE` → `COOLDOWN`:** Triggered when `spike_score < active_rule.reset_threshold` (at least 10 points below trigger threshold to eliminate bid flapping), when the daily IST spend cap is exceeded, OR when the Supply Circuit Breaker fires. **Capture `reset_sku_theme = pin_code_state.active_sku_theme or 'GENERAL_SURGE'` BEFORE mutating state**, build and persist the `BOOST_RESET` `request_payload` (targeting `adset_{pin_code}_{reset_sku_theme}` / `budget_{pin_code}_{reset_sku_theme}`) with `delivery_status = 'PENDING'` and `lease_until_utc = NOW() + INTERVAL '60 seconds'`, increment `state_seq`, reset `active_multiplier = 1.00`, clear `active_sku_theme = NULL`, set `cooldown_until_utc = NOW() + active_rule.cooldown_minutes`, commit row lock release, then dispatch the persisted `BOOST_RESET` payload asynchronously.
    * **`COOLDOWN` → `IDLE`:** Triggered when `NOW() >= cooldown_until_utc`. No webhook needed; pin code becomes eligible for future surges.
 7. **Transactional Outbox Crash-Recovery & Approval Expiry Sweeper (`dispatcher.py`):**
-   A background asyncio task in `engine/main.py` runs every 30 seconds to (a) mark overdue `pending_boost_approvals` rows as `EXPIRED`, and (b) select `webhook_audit_logs` rows with `delivery_status = 'PENDING'` older than 15 seconds using `FOR UPDATE SKIP LOCKED` and dispatch them using their persisted `idempotency_key` and `request_payload` so crash recovery is automatic and exactly-once.
+   A background asyncio task in `engine/main.py` runs every 30 seconds to:
+   * (a) Mark overdue `pending_boost_approvals` rows as `EXPIRED` and set `pin_code_state.approval_suppressed_until_utc = NOW() + rule.cooldown_minutes` (preventing immediate re-queue spam while the storm persists).
+   * (b) Select `webhook_audit_logs` rows with `delivery_status = 'PENDING'` where `created_at_utc < NOW() - INTERVAL '60 seconds'` AND `(lease_until_utc IS NULL OR lease_until_utc < NOW())` using `FOR UPDATE SKIP LOCKED`, renew `lease_until_utc = NOW() + INTERVAL '60 seconds'`, commit, and dispatch them using their persisted `idempotency_key` and `request_payload`. The 60-second cutoff/lease safely exceeds the worst-case 5-attempt retry window (`0.5 + 1 + 2 + 4 + 8 = 15.5s` plus HTTP timeouts), eliminating duplicate concurrent dispatches mid-retry.
 
 ---
 
@@ -296,6 +305,7 @@ Evaluated per pin code inside a single Postgres transaction (`SELECT ... FROM pi
 
 ### Built-In Ad Sandbox Receiver (`ad_sandbox/main.py`, Port `8001`)
 * Verifies `X-GeoSurge-Signature` using `hmac.compare_digest` over raw request bytes (rejects tampered requests with `401 Unauthorized`).
+* **Canonical `campaign_key` Mapping:** Explicitly parses `{pin_code}` from `geosurge_metadata.pin_code` (cross-checked against `adset_(\d+)_(.+)` for Meta or `budget_(\d+)_(.+)` for Google) and maps every SKU-themed request back to the canonical seeded key `META:{pin_code}` or `GOOGLE:{pin_code}`, updating `external_adset_id` and `sku_theme` on that row so `sandbox_processed_webhooks.campaign_key` FK always matches.
 * Inside a single Postgres transaction, atomically **upserts `sandbox_ad_campaigns` first** (`INSERT ... ON CONFLICT (campaign_key) DO UPDATE`) and deduplicates via `sandbox_processed_webhooks` (`idempotency_key` primary key + monotonic timestamp guard so out-of-order retries cannot overwrite newer `BOOST_RESET` mutations; returns `200 OK` with `{"deduplicated": true}` on replay).
 * Exposes `GET /sandbox/campaigns` and `GET /sandbox/health` for live UI inspection and E2E assertions. When `CLOUD_LITE_EMBED_SANDBOX=true`, `engine/main.py` mounts the `ad_sandbox` FastAPI router directly under `/sandbox` and dispatches in-process/loopback so both share a single free PaaS container.
 
@@ -303,8 +313,10 @@ Evaluated per pin code inside a single Postgres transaction (`SELECT ... FROM pi
 
 ## 4.6 Production Security, Cloud-Lite Mode & Live Ad-Account Readiness
 
-1. **Mutating Route Protection & Rate Limiting:**
-   * All mutating `/api/v1/*` endpoints (`POST/PATCH/DELETE /api/v1/rules*`, `POST /api/v1/webhooks/replay`) require header `X-API-Key` matching `API_WRITE_KEY` (verified with `hmac.compare_digest`). Streamlit `dashboard/api_client.py` injects this key server-side from environment variables so browsers never see it.
+1. **Mutating Route Protection, Vendor Webhooks & Approval Callback Security:**
+   * All UI/operator mutating `/api/v1/*` endpoints (`POST/PATCH/DELETE /api/v1/rules*`, `POST /api/v1/webhooks/replay`, `POST /api/v1/approvals/{approval_id}/decision`, `POST /api/v1/ingest/store-capacity`, and `POST /api/v1/ingest/orders?source=native`) require header `X-API-Key` matching `API_WRITE_KEY` (verified with `hmac.compare_digest`). Streamlit `dashboard/api_client.py` (and Next.js Server Actions/Route Handlers in Doc 7) injects this key strictly server-side so browsers never see it.
+   * **External POS Vendor Webhooks (`POST /api/v1/ingest/orders?source=shopify|petpooja|urbanpiper`):** Verify vendor-native payload signatures over raw request bytes instead of requiring a custom `X-API-Key` header — specifically `X-Shopify-Hmac-Sha256` (base64 HMAC-SHA256 using `SHOPIFY_WEBHOOK_SECRET`), and `X-Petpooja-Signature` / `X-UrbanPiper-Signature` (using `PETPOOJA_WEBHOOK_SECRET` / `URBANPIPER_WEBHOOK_SECRET`), allowing `X-API-Key` fallback only in `APP_ENV=development`.
+   * **Slack / WhatsApp 1-Click Approval Callbacks:** When `POST /api/v1/approvals/{approval_id}/decision` is invoked from an external Slack interactive button or WhatsApp webhook instead of the dashboard, authenticate via signed callback verification (`X-Slack-Signature` + `X-Slack-Request-Timestamp` within 5 min using `SLACK_SIGNING_SECRET`, or an HMAC-SHA256 signed action token scoped to `approval_id + expires_at_utc` using `WEBHOOK_SECRET`) rather than embedding a static `X-API-Key`.
    * Optional `READONLY_DEMO_MODE=true` returns `403 Forbidden` with a clear message on destructive edits (`DELETE /api/v1/rules/{id}`) while permitting read views and rate-limited evaluations on public portfolio demos.
    * Apply per-IP rate limiting (e.g., `10 req/min` on `POST /api/v1/rules/evaluate` and `POST /api/v1/webhooks/replay`) via `slowapi` or Caddy to prevent abuse on public URLs.
 2. **Fail-Fast Production Secret Validation:**

@@ -136,9 +136,10 @@ GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path f
 | `airflow-*` | `lakehouse` & `forecasting` | DockerOperator / Local Task | — | Airflow 3.4 TaskFlow | Custom `dags/Dockerfile` runs ML locally & invokes `spark-runner` via `DockerOperator` (`/var/run/docker.sock`) |
 | `engine` (FastAPI) | `clickhouse` | `clickhouse:8123` | `8123` | HTTP JSONEachRow (`clickhouse-connect`) | Read-only analytical queries |
 | `engine` (FastAPI) | `postgres` | `postgres:5432` | `5432` | Asyncpg / SQLAlchemy 2.0 | DB `geosurge_oltp` (ACID locks) |
+| `engine` (Ingest) | `kafka` | `kafka:9092` | `29092` | Kafka Producer (`confluent-kafka`) | Publishes `POST /api/v1/ingest/orders` → `orders.pos.stream` (`full` mode only) |
 | `engine` (Dispatcher) | `ad-sandbox` | `ad-sandbox:8001` | `8001` | HTTP POST / Meta & Google JSON | `X-GeoSurge-Signature` + `Idempotency-Key` |
 | `engine` (Approvals/Alerts) | Slack / WhatsApp Webhook | `APPROVAL_WEBHOOK_URL` | — | HTTPS POST / JSON | Outbound 1-click approval card + ops alerts |
-| External POS / Store Ops | `engine` (Ingest) | `engine:8000` | `8000` | HTTPS POST `/api/v1/ingest/*` | `X-API-Key` (Shopify / Petpooja / UrbanPiper / Store ETA) |
+| External POS / Store Ops | `engine` (Ingest) | `engine:8000` | `8000` | HTTPS POST `/api/v1/ingest/*` | Vendor HMAC (`X-Shopify-Hmac-Sha256` / Petpooja / UrbanPiper) or `X-API-Key` |
 | `ad-sandbox` | `postgres` | `postgres:5432` | `5432` | Asyncpg / SQLAlchemy 2.0 | Persists `sandbox_ad_campaigns` |
 | `dashboard` (Streamlit) | `engine` | `engine:8000` | `8000` | HTTP REST / JSON (`httpx`) | Zero direct DB access (`X-API-Key` on writes) |
 
