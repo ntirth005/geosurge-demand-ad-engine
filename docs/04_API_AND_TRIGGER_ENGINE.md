@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS ad_rules (
 CREATE TABLE IF NOT EXISTS pin_code_state (
     pin_code VARCHAR(10) PRIMARY KEY REFERENCES geo_holdout_assignments(pin_code),
     current_state VARCHAR(20) NOT NULL CHECK (current_state IN ('IDLE', 'BOOST_ACTIVE', 'COOLDOWN')),
-    active_rule_id UUID REFERENCES ad_rules(rule_id),
+    active_rule_id UUID REFERENCES ad_rules(rule_id) ON DELETE RESTRICT,
     active_multiplier NUMERIC(4,2) NOT NULL DEFAULT 1.00,
     active_sku_theme VARCHAR(48),
     last_spike_score NUMERIC(5,2) NOT NULL DEFAULT 0.00,
@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS pin_code_state (
     live_rider_eta_min INT NOT NULL DEFAULT 15,
     is_store_unserviceable BOOLEAN NOT NULL DEFAULT FALSE,
     capacity_updated_at_utc TIMESTAMPTZ,         -- OMS telemetry TTL anchor (expires after 45 min)
-    approval_suppressed_rule_id UUID REFERENCES ad_rules(rule_id),
+    approval_suppressed_rule_id UUID REFERENCES ad_rules(rule_id) ON DELETE SET NULL,
     approval_suppressed_until_utc TIMESTAMPTZ,   -- Prevents re-pinging after REJECT/EXPIRED
     state_seq INT NOT NULL DEFAULT 0,
     last_billed_hour_utc TIMESTAMPTZ,
@@ -118,7 +118,7 @@ CREATE TABLE IF NOT EXISTS webhook_audit_logs (
     pin_code VARCHAR(10) NOT NULL,
     city_id VARCHAR(8) NOT NULL,
     cohort VARCHAR(16) NOT NULL,
-    rule_id UUID REFERENCES ad_rules(rule_id),
+    rule_id UUID REFERENCES ad_rules(rule_id) ON DELETE SET NULL,
     platform VARCHAR(16) NOT NULL,
     sku_theme VARCHAR(48) NOT NULL DEFAULT 'GENERAL_SURGE',
     action VARCHAR(32) NOT NULL CHECK (action IN (
@@ -172,7 +172,7 @@ CREATE TABLE IF NOT EXISTS pending_boost_approvals (
     approval_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     pin_code VARCHAR(10) NOT NULL REFERENCES geo_holdout_assignments(pin_code),
     city_id VARCHAR(8) NOT NULL,
-    rule_id UUID NOT NULL REFERENCES ad_rules(rule_id),
+    rule_id UUID REFERENCES ad_rules(rule_id) ON DELETE SET NULL, -- Nullable for historical audit after rule deletion; DELETE blocked while status='PENDING'
     platform VARCHAR(16) NOT NULL,
     sku_theme VARCHAR(48) NOT NULL DEFAULT 'GENERAL_SURGE',
     proposed_multiplier NUMERIC(4,2) NOT NULL,
@@ -200,7 +200,7 @@ Auto-documented at `GET http://localhost:8000/docs` and `GET http://localhost:80
 | `GET /api/v1/rules` | List all ad-trigger rules | `city_id`, `enabled_only` | `{rules: [AdRuleOut]}` |
 | `POST /api/v1/rules` | Create new hysteresis rule | `{name, city_id, pin_code?, platform, driver_filter?, target_sku_theme?, execution_mode?, approval_ttl_minutes?, trigger_threshold, reset_threshold, cooldown_minutes, max_multiplier, priority}` | `201 Created` (`AdRuleOut`); validates `reset_threshold <= trigger_threshold - 10` |
 | `PATCH /api/v1/rules/{rule_id}` | Toggle enable/disable or update thresholds/mode (returns `409` if disabling a currently active rule) | Partial `AdRuleUpdate` | `200 OK` (`AdRuleOut`) or `409 Conflict` |
-| `DELETE /api/v1/rules/{rule_id}` | Delete rule (blocked if currently active) | `rule_id` | `204 No Content` or `409 Conflict` |
+| `DELETE /api/v1/rules/{rule_id}` | Delete rule (blocked with `409` if currently `active_rule_id` OR if `PENDING` approvals exist; historical audit/approval rows preserve via `ON DELETE SET NULL`) | `rule_id` | `204 No Content` or `409 Conflict` |
 | `POST /api/v1/rules/evaluate` | UI-safe trigger for immediate rule evaluation pass (Streamlit / Next.js View 2) | — | `{evaluated_pins, boosts_started, boosts_reset, approvals_queued, shadow_simulated, suppressed_control, suppressed_budget, suppressed_supply}` |
 | `GET /api/v1/approvals` | List `PENDING` / recent human-in-the-loop boost proposals | `status=PENDING`, `city_id` | `{items: [PendingApprovalOut]}` |
 | `POST /api/v1/approvals/{approval_id}/decision` | 1-click approve or reject a queued boost (locks `pending_boost_approvals` + `pin_code_state FOR UPDATE`, verifies `PENDING`, TTL & `IDLE`) | Header `X-API-Key` (UI/BFF) OR signed Slack/WhatsApp callback (`X-Slack-Signature` / HMAC action token); `{decision: "APPROVE"|"REJECT", decided_by}` | `200 OK` (`PendingApprovalOut`), `409 Conflict` if not `IDLE`, or `410 Gone` if expired |
@@ -306,7 +306,10 @@ Evaluated per pin code inside a single Postgres transaction (`SELECT ... FROM pi
 ### Built-In Ad Sandbox Receiver (`ad_sandbox/main.py`, Port `8001`)
 * Verifies `X-GeoSurge-Signature` using `hmac.compare_digest` over raw request bytes (rejects tampered requests with `401 Unauthorized`).
 * **Canonical `campaign_key` Mapping:** Explicitly parses `{pin_code}` from `geosurge_metadata.pin_code` (cross-checked against `adset_(\d+)_(.+)` for Meta or `budget_(\d+)_(.+)` for Google) and maps every SKU-themed request back to the canonical seeded key `META:{pin_code}` or `GOOGLE:{pin_code}`, updating `external_adset_id` and `sku_theme` on that row so `sandbox_processed_webhooks.campaign_key` FK always matches.
-* Inside a single Postgres transaction, atomically **upserts `sandbox_ad_campaigns` first** (`INSERT ... ON CONFLICT (campaign_key) DO UPDATE`) and deduplicates via `sandbox_processed_webhooks` (`idempotency_key` primary key + monotonic timestamp guard so out-of-order retries cannot overwrite newer `BOOST_RESET` mutations; returns `200 OK` with `{"deduplicated": true}` on replay).
+* Inside a single Postgres transaction, execute strictly in this dedup-first order so replayed or out-of-order webhooks NEVER overwrite `current_budget_paise`:
+  1. `INSERT INTO sandbox_ad_campaigns (...) VALUES (...) ON CONFLICT (campaign_key) DO NOTHING` (ensures the canonical parent row exists to satisfy the FK without mutating live budget state).
+  2. `INSERT INTO sandbox_processed_webhooks (idempotency_key, campaign_key, action) VALUES (...) ON CONFLICT (idempotency_key) DO NOTHING RETURNING idempotency_key` — if no row is returned, return `200 OK` with `{"deduplicated": true}` immediately.
+  3. Only when step 2 inserts a new key, execute `UPDATE sandbox_ad_campaigns SET ... WHERE campaign_key = :k AND updated_at_utc <= :event_ts_utc` (monotonic timestamp guard preventing delayed out-of-order retries from overwriting a newer `BOOST_RESET`).
 * Exposes `GET /sandbox/campaigns` and `GET /sandbox/health` for live UI inspection and E2E assertions. When `CLOUD_LITE_EMBED_SANDBOX=true`, `engine/main.py` mounts the `ad_sandbox` FastAPI router directly under `/sandbox` and dispatches in-process/loopback so both share a single free PaaS container.
 
 ---
