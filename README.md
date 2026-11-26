@@ -1,0 +1,166 @@
+# GeoSurge (`geosurge-demand-ad-engine`)
+
+**Hyper-Local Demand Forecasting and Automated Ad-Trigger Engine Using Real-Time Weather and Event Streams**
+
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://python.org)
+[![Apache Kafka 4.4](https://img.shields.io/badge/Kafka-4.4.0_KRaft-231F20?logo=apachekafka)](https://kafka.apache.org)
+[![Apache Spark 4.1](https://img.shields.io/badge/PySpark-4.1.4-E25A1C?logo=apachespark)](https://spark.apache.org)
+[![Apache Iceberg 1.12](https://img.shields.io/badge/Iceberg-1.12.0-00A4EF)](https://iceberg.apache.org)
+[![ClickHouse](https://img.shields.io/badge/ClickHouse-OLAP-FFCC01?logo=clickhouse&logoColor=black)](https://clickhouse.com)
+[![Apache Airflow 3.4](https://img.shields.io/badge/Airflow-3.4.0-017CEE?logo=apacheairflow)](https://airflow.apache.org)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi)](https://fastapi.tiangolo.com)
+[![Streamlit 1.67](https://img.shields.io/badge/Streamlit-1.67.0-FF4B4B?logo=streamlit)](https://streamlit.io)
+
+---
+
+## 1. Why GeoSurge Exists (Commercial Demand & Problem Statement)
+
+India's quick-commerce and hyper-local delivery sector operates on razor-thin unit economics across thousands of neighborhood dark stores in Bengaluru, Mumbai, and Delhi NCR. Demand in these micro-markets is violently non-stationary:
+
+* A sudden **15 mm/hr monsoon downpour in Andheri West (`400053`)** surges hot-beverage, umbrella, and comfort-food orders by **45–70%** within 30 minutes while **Powai (`400076`)** 10 km away remains dry.
+* An **IPL evening match** or **PM2.5 > 300 AQI spike in Gurugram/Delhi NCR** shifts basket composition instantly toward snacks, air-purifier filters, and indoor essentials.
+* Static city-wide marketing budgets bleed ad spend in quiet zones while under-capturing high-intent surges in active pin codes—and manual campaign edits by growth analysts arrive hours too late.
+
+**GeoSurge** closes the loop from **raw real-time external telemetry → distributed lakehouse feature engineering → counterfactual ML spike scoring → deterministic, hysteresis-guarded programmatic ad-budget boosts** at the **6-digit Indian pin-code** level.
+
+---
+
+## 2. Engineering Philosophy
+
+GeoSurge is intentionally architected to reflect **production distributed-systems judgment**, not tutorial shortcuts:
+
+1. **Lakehouse + OLAP + OLTP Separation of Concerns:** Immutable historical truth lives in **Apache Iceberg 1.12.0** over **SeaweedFS (S3)**; millisecond dashboard & scoring queries run on **ClickHouse**; transactional ad rules, hysteresis state, and webhook audit trails live in **PostgreSQL 17**.
+2. **Counterfactual ML Over Naive Demand Prediction:** Predicting total orders confuses a normal Friday 8 PM dinner rush with an external shock. GeoSurge trains **LightGBM** to isolate *exogenous weather/AQI/event lift* above expected baseline seasonality, outputting an interpretable `0–100 Spike Score` with **SHAP driver attributions**.
+3. **Control-Systems Discipline in Ad-Tech:** Automated bidding without guardrails causes costly "bid flapping." GeoSurge implements a formal **Hysteresis State Machine** (`IDLE` → `BOOST_ACTIVE` → `COOLDOWN`), daily IST spend caps, deterministic UUIDv5 `Idempotency-Key` headers, and **HMAC-SHA256** webhook signatures.
+4. **Causal ROI Proof via Geo-Holdout:** Thirty metro pin codes are stratified into **15 Treatment** (automated boosts active) and **15 Control** (hard-suppressed `SUPPRESSED_CONTROL`) cohorts so incremental Return on Ad Spend (**iROAS**) is statistically validated with Welch's t-test.
+5. **16 GB Local-First, Cluster-Ready Design:** Modular Docker Compose profiles keep solo developer RAM under 10 GB, while a 3-laptop LAN override scales the exact same containers across a 48 GB distributed cluster.
+
+---
+
+## 3. High-Level Architecture
+
+```text
+Open-Meteo Weather/AQI ──┐
+Local Events & Holidays ─┼─▶ Kafka 4.4.0 (KRaft) ─▶ PySpark 4.1.4 (Streaming + Batch)
+Causal POS Simulator ────┘          │                        │
+                                    │                        ▼
+                            [DLQ Topic]          Apache Iceberg 1.12.0 (SeaweedFS S3)
+                                                 Bronze ──▶ Silver ──▶ Gold Features
+                                                                          │
+                                                 Airflow 3.4.0 ──▶ LightGBM + SHAP
+                                                                          │
+                                                                          ▼
+Streamlit 1.67 Dashboard ◀── FastAPI Engine + Hysteresis ◀── ClickHouse (geosurge_olap)
+   (dashboard/)                 (engine/ + Postgres 17)
+                                       │
+                                       ▼  HMAC-SHA256 Signed + Idempotent Webhooks
+                              Ad Sandbox Receiver (ad_sandbox/)
+                         [Meta Marketing v27.0 & Google Ads v18 Payloads]
+```
+
+---
+
+## 4. Repository Structure (Option B — Flat Domain-Driven)
+
+```text
+geosurge-demand-ad-engine/
+├── HANDOFF.md                     # Final architecture handoff & Day-1 kickoff guide
+├── README.md                      # Project overview, reading guide, benchmarks & commit policy
+├── AGENT.md                       # Living progress ledger, 10 guardrails & 17-step checklist
+├── docker-compose.yml             # Modular profiles: core, streaming, ml-batch, serving, full
+├── docker-compose.lan.yml         # 3-laptop LAN multi-node distributed cluster override
+├── .env.example                   # Standardized environment variables & secrets template
+├── pyproject.toml                 # Shared Python 3.12 dependencies, ruff & pytest config
+├── docs/                          # Complete 7-part Engineering Design Suite
+│   ├── 01_SYSTEM_ARCHITECTURE.md
+│   ├── 02_DATA_PIPELINE_AND_STORAGE.md
+│   ├── 03_ML_FORECASTING_ENGINE.md
+│   ├── 04_API_AND_TRIGGER_ENGINE.md
+│   ├── 05_FRONTEND_AND_OBSERVABILITY.md
+│   ├── 06_MILESTONES_AND_DEPLOYMENT.md
+│   └── 07_OPTIONAL_TYPESCRIPT_SAAS_UI.md
+├── shared/                        # Frozen Pydantic schemas, constants & pincodes.json (30 pins)
+├── infra/                         # Init scripts: kafka/, iceberg/, clickhouse/, postgres/, caddy/
+├── ingestion/                     # Open-Meteo batch poller, events feeder & causal POS simulator
+├── lakehouse/                     # PySpark 4.1.4 streaming & Medallion Silver/Gold jobs
+├── forecasting/                   # 90-day backfill, 33-feature builder, LightGBM, SHAP & scorer
+├── dags/                          # Apache Airflow 3.4.0 TaskFlow DAGs
+├── engine/                        # FastAPI routers, hysteresis state machine & webhook dispatcher
+├── ad_sandbox/                    # Mock Meta v27.0 & Google Ads v18 webhook receiver
+├── dashboard/                     # Streamlit 1.67.0 4-view interactive command center
+├── dashboard_nextjs/              # [Optional Phase 2] Next.js 16 + TypeScript SaaS UI
+├── scripts/                       # Demo scripts (simulate_mumbai_monsoon.py) & benchmark runners
+└── tests/                         # Unit, contract, holdout-guardrail & E2E verification suites
+```
+
+---
+
+## 5. How to Read This Repository (For Teammates & Coding Agents)
+
+Never jump straight into coding from a single file. Follow this strict reading sequence:
+
+1. **`HANDOFF.md` & `AGENT.md` (Mandatory First Read):** Check the **Current Execution Pointer** to see which of the 17 micro-steps is active, review the **10 Architectural Guardrails**, and read the **Solved-Issues Log** so you never repeat a past bug.
+2. **`docs/01_SYSTEM_ARCHITECTURE.md`:** Memorize the frozen service hostnames, ports, Docker profiles, and Architectural Decision Records (ADRs).
+3. **Your Layer Blueprint:**
+   * *Merged Data/ML/UI Squad (Teammates 2 & 3):* Read `docs/02_DATA_PIPELINE_AND_STORAGE.md`, `docs/03_ML_FORECASTING_ENGINE.md`, and `docs/05_FRONTEND_AND_OBSERVABILITY.md`.
+   * *Standalone Backend & Trigger Engineer (Teammate 1):* Read `docs/04_API_AND_TRIGGER_ENGINE.md` and the Docker sections of `docs/06_MILESTONES_AND_DEPLOYMENT.md`.
+4. **`docs/06_MILESTONES_AND_DEPLOYMENT.md`:** Execute strictly one atomic micro-step (`Step 1.1` → `Step 4.4`) at a time, running its verification gate before moving on.
+5. **`docs/07_OPTIONAL_TYPESCRIPT_SAAS_UI.md`:** Only open this *after* Stage 4 (`Step 4.4`) is deployed and verified.
+
+---
+
+## 6. Verified System Benchmarks & Portfolio Scorecard
+
+> **Portfolio Rule (How to Make This Repo Stand Out):** Recruiters and BDA evaluators skip repos that only claim "fast" or "scalable." As you complete every micro-step flagged `[BENCHMARK]` in `docs/06_MILESTONES_AND_DEPLOYMENT.md`, replace `[TBD]` below with **real measured outputs** copied from your terminal logs and link the verification script that produced them.
+
+| Category | Metric | Target SLA | Measured Result | Captured At |
+| :--- | :--- | :--- | :--- | :--- |
+| **Ingestion** | Open-Meteo batched API efficiency | 1 HTTP call / 30 pin codes (`< 2%` daily quota) | `[TBD]` | Step 1.3 |
+| **Streaming** | Kafka → Bronze Iceberg end-to-end micro-batch latency (p95) | `< 15 s` on 16 GB laptop | `[TBD]` | Step 1.4 |
+| **Hot Path** | POS Kafka event → ClickHouse `hot_orders_minute` visibility | `< 10 s` | `[TBD]` | Step 2.1 |
+| **OLAP Query** | ClickHouse 30-pin heatmap aggregation latency (p95) | `< 50 ms` | `[TBD]` | Step 2.3 |
+| **ML Accuracy** | LightGBM Validation WAPE (90-day time-series split) | `< 12.0%` | `[TBD]` | Step 3.2 |
+| **Spike Recall** | Precision@Top-10% demand surges vs. naive baseline | `> 0.80` (and `+25%` vs baseline) | `[TBD]` | Step 3.2 |
+| **Trigger Engine** | Hysteresis evaluation + HMAC webhook dispatch (p95) | `< 120 ms` | `[TBD]` | Step 3.5 |
+| **Safety Guardrail** | Control-cohort webhook leakage rate (15 Control pins) | `0.00%` (0 / N events) | `[TBD]` | Step 3.5 |
+| **End-to-End Demo** | Mumbai Monsoon Storm injection → Ad Sandbox mutation | `< 60 s` | `[TBD]` | Step 4.3 |
+| **Commercial Lift** | Geo-Holdout Treatment vs. Control iROAS (Welch's p-value) | `Lift > +15%`, `p < 0.05` | `[TBD]` | Step 4.3 |
+| **Footprint** | Peak RAM in `core + serving` profile on 16 GB host | `< 6.5 GB` | `[TBD]` | Step 4.3 |
+
+---
+
+## 7. Git Commit Policy & Branching Discipline
+
+### When to Commit
+1. **Commit strictly at the end of every verified Micro-Step (`Step 1.1` through `Step 4.4`)** — never accumulate multiple steps in one giant commit.
+2. **Never commit broken code** — the step's verification command in `docs/06_MILESTONES_AND_DEPLOYMENT.md` must exit `0` first.
+3. **Update `AGENT.md` (and `README.md` if flagged `[BENCHMARK]`) in the SAME commit** as the code for that micro-step so documentation and code never drift.
+4. **Never commit secrets, `.env`, Iceberg data volumes, or `.venv/`** — verify `.gitignore` on Step 1.1.
+
+### Conventional Commit Format
+```text
+<type>(<scope>): <short imperative summary> [Step X.Y]
+```
+* **Allowed Types:** `feat`, `fix`, `infra`, `data`, `ml`, `api`, `ui`, `test`, `docs`, `chore`, `perf`
+* **Allowed Scopes:** `init`, `shared`, `infra`, `ingestion`, `lakehouse`, `forecasting`, `dags`, `engine`, `sandbox`, `dashboard`, `deploy`
+* **Branch Strategy:** Teammates branch off `main` using `feat/step-X.Y-short-name` (e.g., `feat/step-3.4-hysteresis-engine`) and squash/merge after verification passes.
+
+---
+
+## 8. Quickstart (Once Stage 1–4 Are Built)
+
+```bash
+# 1. Configure local environment
+cp .env.example .env
+
+# 2. Start foundational infrastructure (Kafka, SeaweedFS, Iceberg REST, ClickHouse, Postgres)
+docker compose --profile core up -d
+
+# 3. Run the live Mumbai Monsoon end-to-end demonstration
+python scripts/simulate_mumbai_monsoon.py --pin-code 400053 --rain-mm 24.5 --duration-min 5
+
+# 4. Open Streamlit Command Center & FastAPI Swagger Docs
+# UI:      http://localhost:8501
+# Swagger: http://localhost:8000/docs
+# Sandbox: http://localhost:8001/sandbox/campaigns
+```
