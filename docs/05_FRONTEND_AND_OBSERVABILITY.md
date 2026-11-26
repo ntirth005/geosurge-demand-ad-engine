@@ -83,7 +83,7 @@ To avoid bias from baseline size differences across pin codes, GeoSurge normaliz
 Every Python service (`ingestion/`, `lakehouse/`, `forecasting/`, `engine/`, `ad_sandbox/`) emits **structured JSON logs** (`structlog` / Python JSON formatter) with keys: `ts_utc`, `service`, `level`, `pin_code`, `trace_id`, `event`, `latency_ms`.
 
 `GET /api/v1/system/health` aggregates six real-time health probes (2-second timeout each):
-1. **Kafka 4.4.0 & Spark Checkpoint Lag:** Broker metadata reachability + partition lag derived from Spark Structured Streaming S3 checkpoint offsets (`s3://geosurge-warehouse/checkpoints/bronze/orders/` and `hot-clickhouse/`) vs. Kafka end offsets (since Spark does not commit to Kafka consumer groups).
+1. **Kafka 4.4.0 & Spark Checkpoint Lag:** Broker metadata reachability + partition lag derived from Spark Structured Streaming checkpoint offsets (`/var/lib/spark-checkpoints/bronze/orders/` and `/var/lib/spark-checkpoints/hot-clickhouse/`, mounted `:ro` from `spark_checkpoints`) vs. Kafka end offsets (since Spark does not commit to Kafka consumer groups).
 2. **Iceberg REST + SeaweedFS S3:** `GET http://iceberg-rest:8181/v1/config` + S3 bucket head check.
 3. **ClickHouse:** `SELECT max(scored_at_utc) FROM geosurge_olap.gold_demand_scores` → reports `latest_score_age_sec` (warns if `> 4500s`) and `hot_orders_minute` freshness.
 4. **PostgreSQL 17:** `SELECT 1` + active pool connections.

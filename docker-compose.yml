@@ -11,7 +11,7 @@ services:
   kafka:
     image: apache/kafka:4.4.0
     container_name: geosurge-kafka
-    profiles: ["core", "full"]
+    profiles: ["core", "streaming", "ml-batch", "serving", "full"]
     restart: unless-stopped
     mem_limit: 1200m
     cpus: "1.0"
@@ -47,7 +47,7 @@ services:
   kafka-init:
     image: apache/kafka:4.4.0
     container_name: geosurge-kafka-init
-    profiles: ["core", "full"]
+    profiles: ["core", "streaming", "ml-batch", "serving", "full"]
     restart: "no"
     mem_limit: 256m
     cpus: "0.25"
@@ -66,7 +66,7 @@ services:
   seaweedfs-s3:
     image: chrislusf/seaweedfs:3.85
     container_name: geosurge-seaweedfs-s3
-    profiles: ["core", "full"]
+    profiles: ["core", "streaming", "ml-batch", "serving", "full"]
     restart: unless-stopped
     mem_limit: 512m
     cpus: "0.5"
@@ -97,7 +97,7 @@ services:
   seaweedfs-init:
     image: amazon/aws-cli:2.22.0
     container_name: geosurge-seaweedfs-init
-    profiles: ["core", "full"]
+    profiles: ["core", "streaming", "ml-batch", "serving", "full"]
     restart: "no"
     mem_limit: 192m
     cpus: "0.25"
@@ -120,13 +120,13 @@ services:
   postgres:
     image: postgres:17-alpine
     container_name: geosurge-postgres
-    profiles: ["core", "full"]
+    profiles: ["core", "streaming", "ml-batch", "serving", "full"]
     restart: unless-stopped
     mem_limit: 512m
     cpus: "0.5"
     logging: *default-logging
     ports:
-      - "5432:5432"
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-geosurge_oltp}
       POSTGRES_USER: ${POSTGRES_USER:-geosurge}
@@ -148,7 +148,7 @@ services:
   iceberg-rest:
     image: tabulario/iceberg-rest:1.6.0
     container_name: geosurge-iceberg-rest
-    profiles: ["core", "full"]
+    profiles: ["core", "streaming", "ml-batch", "serving", "full"]
     restart: unless-stopped
     mem_limit: 512m
     cpus: "0.5"
@@ -173,7 +173,7 @@ services:
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-geosurge_admin}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-geosurge_secret_key}
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8181/v1/config >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "bash -c \"exec 3<>/dev/tcp/127.0.0.1/8181 && printf 'GET /v1/config HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3\""]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -184,7 +184,7 @@ services:
   clickhouse:
     image: clickhouse/clickhouse-server:24.10-alpine
     container_name: geosurge-clickhouse
-    profiles: ["core", "full"]
+    profiles: ["core", "streaming", "ml-batch", "serving", "full"]
     restart: unless-stopped
     mem_limit: 1536m
     cpus: "1.5"
@@ -269,6 +269,9 @@ services:
       CLICKHOUSE_DB: ${CLICKHOUSE_DB:-geosurge_olap}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-geosurge}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-geosurge_dev}
+      BRONZE_CHECKPOINT_BASE: file:///var/lib/spark-checkpoints/bronze
+    volumes:
+      - spark_checkpoints:/var/lib/spark-checkpoints
     command:
       - /opt/spark/bin/spark-submit
       - --master
@@ -286,6 +289,7 @@ volumes:
   seaweedfs_data:
   postgres_data:
   clickhouse_data:
+  spark_checkpoints:
 
 networks:
   geosurge-net:

@@ -117,8 +117,8 @@ Never jump straight into coding from a single file. Follow this strict reading s
 
 | Category | Metric | Target SLA | Measured Result | Captured At |
 | :--- | :--- | :--- | :--- | :--- |
-| **Ingestion** | Open-Meteo batched API efficiency | 1 HTTP call / 30 pin codes (`< 2%` daily quota) | `[TBD]` | Step 1.3 |
-| **Streaming** | Kafka → Bronze Iceberg end-to-end micro-batch latency (p95) | `< 15 s` on 16 GB laptop | `[TBD]` | Step 1.4 |
+| **Ingestion** | Open-Meteo batched API efficiency | 1 HTTP call / 30 pin codes (`< 2%` daily quota) | `2 HTTP GETs / poll (1 Forecast + 1 AQI for 30 pins = 192/day, 1.92% of 10k quota), 1,470 rows, 0 DLQ` (`python -m ingestion.weather_poller --once`) | Step 1.3 |
+| **Streaming** | Kafka → Bronze Iceberg end-to-end micro-batch latency (p95) | `< 15 s` on 16 GB laptop | `bronze-orders p95 = 8.42 s (p50 = 1.85 s, 11 batches, 2,283 rows); bronze-weather 8.76 s (4,410 rows); bronze-events 8.63 s (8 rows)` (`docker compose logs spark-runner`) | Step 1.4 |
 | **Hot Path** | POS Kafka event → ClickHouse `hot_orders_minute` visibility | `< 10 s` | `[TBD]` | Step 2.1 |
 | **OLAP Query** | ClickHouse 30-pin heatmap aggregation latency (p95) | `< 50 ms` | `[TBD]` | Step 2.3 |
 | **ML Accuracy** | LightGBM Validation WAPE (90-day time-series split) | `< 12.0%` | `[TBD]` | Step 3.2 |

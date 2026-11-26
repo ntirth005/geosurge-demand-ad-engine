@@ -128,7 +128,7 @@ GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path f
 | `ingestion/weather_poller` | Open-Meteo APIs | `api.open-meteo.com:443` & `air-quality-api.open-meteo.com:443` | — | HTTPS GET / JSON | Keyless (batched 30 pins = 1 req/poll) |
 | `ingestion/*` | `kafka` | `kafka:9092` | `29092` | Kafka Binary / JSON UTF-8 | Partitioned by `pin_code` / `city_id` |
 | `ingestion/pos_simulator` | `engine` | `engine:8000` | `8000` | HTTP GET `/internal/active-boosts` | Internal service token header |
-| `lakehouse/*` (PySpark) | `kafka` | `kafka:9092` | `29092` | Spark Kafka Source | S3 checkpoints (no Kafka group offset commits) |
+| `lakehouse/*` (PySpark) | `kafka` | `kafka:9092` | `29092` | Spark Kafka Source | POSIX volume checkpoints (`spark_checkpoints`, no Kafka group offset commits) |
 | `lakehouse/*` (PySpark) | `iceberg-rest` | `iceberg-rest:8181` | `8181` | Iceberg REST Catalog HTTP | Catalog `geosurge_lake` (`tabulario/iceberg-rest` + Postgres JDBC) |
 | `lakehouse/*` & `iceberg-rest` | `seaweedfs-s3` | `seaweedfs-s3:8333` | `8333` | AWS S3v4 API / Parquet | `geosurge_admin` / `geosurge_secret_key` (`-s3.config` JSON, `us-east-1`) |
 | `lakehouse/*` & `forecasting/*` | `clickhouse` | `clickhouse:8123` | `8123` / `9000` | ClickHouse HTTP / Native | DB `geosurge_olap`, user `geosurge` |
@@ -151,7 +151,7 @@ GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path f
 2. **Iceberg Hidden Partitioning:** Bronze and Silver tables partition by `days(event_ts_utc)` and `city_id`. Queries filtering a single city or 7-day window prune >90% of Parquet files via Iceberg manifest metadata before Spark reads a byte.
 3. **ClickHouse Sorting Key (`ORDER BY`) & `FINAL` Semantics:** `gold_demand_scores` uses `ReplacingMergeTree(scored_at_utc)` with `ORDER BY (city_id, pin_code, forecast_hour_utc)` so pin-code lookups and city-wide heatmaps execute binary index seeks in `< 20 ms`. All `SELECT` queries against `ReplacingMergeTree` tables (`hot_orders_minute`, `gold_demand_scores`, `hourly_actuals`, `hourly_ad_spend`) MUST use `FINAL` (or `argMax`) to avoid reading stale pre-merge duplicates.
 4. **Idempotent Retries & Exactly-Once Semantics:**
-   * Spark Bronze & Hot streams persist checkpoints in `s3://geosurge-warehouse/checkpoints/`.
+   * Spark Bronze & Hot streams persist atomic checkpoints in the `spark_checkpoints` volume (`file:///var/lib/spark-checkpoints/`).
    * Silver & Gold batch jobs use Iceberg `MERGE INTO` keyed on `(pin_code, hour_utc)` so re-running an hour never creates duplicate rows.
    * Outbound ad webhooks use deterministic `UUIDv5(NAMESPACE_DNS, f"{rule_id}:{pin_code}:{hour_bucket_utc}:{action}:{platform}:{state_seq}")` as `Idempotency-Key`, ensuring network retries never double-boost an ad campaign while allowing clean re-triggers after resets.
 

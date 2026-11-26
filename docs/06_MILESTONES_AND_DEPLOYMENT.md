@@ -53,7 +53,7 @@ geosurge-demand-ad-engine/
 │   ├── events_feeder.py              # Local events & IPL stream producer
 │   └── pos_simulator.py              # Closed-loop causal POS stream generator
 ├── lakehouse/
-│   ├── Dockerfile                    # apache/spark:4.1.4-java17-python3 + Iceberg 1.12.0 jars cached (build context: .)
+│   ├── Dockerfile                    # apache/spark:4.1.4-python3 + Iceberg 1.12.0 jars cached (build context: .)
 │   ├── spark_session.py              # Shared Iceberg REST + SeaweedFS SparkSession builder
 │   ├── stream_kafka_to_bronze.py     # Job 1: Continuous Kafka -> Bronze Iceberg
 │   ├── stream_hot_actuals_to_clickhouse.py  # Job 2: POS Kafka -> ClickHouse (< 10s)
@@ -121,7 +121,7 @@ geosurge-demand-ad-engine/
 * **Commit:** `feat(ingestion): add batched Open-Meteo poller, events feeder and causal POS simulator [Step 1.3]`
 
 #### Step 1.4: PySpark 4.1.4 Streaming to Iceberg 1.12.0 Bronze Tables `[BENCHMARK]`
-* **Files:** `lakehouse/Dockerfile` (extends `apache/spark:4.1.4-java17-python3`, pre-caches `iceberg-spark-runtime-4.1_2.13:1.12.0` + `iceberg-aws-bundle:1.12.0`), `infra/iceberg/init_tables.sql`, `lakehouse/spark_session.py`, `lakehouse/stream_kafka_to_bronze.py` + `streaming` profile in `docker-compose.yml`.
+* **Files:** `lakehouse/Dockerfile` (extends `apache/spark:4.1.4-python3`, pre-caches `iceberg-spark-runtime-4.1_2.13:1.12.0` + `iceberg-aws-bundle:1.12.0`), `infra/iceberg/init_tables.sql`, `lakehouse/spark_session.py`, `lakehouse/stream_kafka_to_bronze.py` + `streaming` profile in `docker-compose.yml`.
 * **Verification Gate:** Start `streaming` profile for 2 minutes; query `SELECT count(*) FROM geosurge_lake.bronze.weather_raw` and `bronze.pos_orders` via Spark SQL → non-zero rows with Parquet files persisted inside SeaweedFS `s3://geosurge-warehouse/`.
 * **Benchmark to Log:** Kafka → Bronze Iceberg p95 micro-batch latency (`README.md` Section 6).
 * **Commit:** `data(lakehouse): add PySpark 4.1.4 Kafka-to-Iceberg 1.12.0 Bronze streaming job [Step 1.4]`

@@ -45,6 +45,8 @@ def build_spark_session(app_name: str, extra_configs: dict[str, str] | None = No
         .config("spark.sql.catalog.geosurge_lake.s3.access-key-id", aws_access_key)
         .config("spark.sql.catalog.geosurge_lake.s3.secret-access-key", aws_secret_key)
         .config("spark.sql.catalog.geosurge_lake.s3.path-style-access", "true")
+        .config("spark.sql.catalog.geosurge_lake.s3.chunked-encoding-enabled", "false")
+        .config("spark.sql.catalog.geosurge_lake.s3.checksum-enabled", "false")
         # Hadoop S3A config so Structured Streaming checkpoints work directly on s3://geosurge-warehouse/
         .config("spark.hadoop.fs.s3.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem")
         .config("spark.hadoop.fs.s3a.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem")

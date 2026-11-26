@@ -72,9 +72,9 @@ Broker internal address: `kafka:9092` (host `localhost:29092`). Created idempote
 
 | Topic Name | Partitions | Partition Key | Retention | Logical Spark Checkpoints / Readers |
 | :--- | :---: | :--- | :---: | :--- |
-| `weather.raw.hourly` | 6 | `pin_code` | 7 days | `bronze-weather` (S3 checkpoint; Spark does not commit Kafka broker offsets) |
-| `events.local.feed` | 3 | `city_id` | 30 days | `bronze-events` (S3 checkpoint) |
-| `orders.pos.stream` | 6 | `pin_code` | 7 days | `bronze-orders`, `hot-clickhouse` (S3 checkpoints) |
+| `weather.raw.hourly` | 6 | `pin_code` | 7 days | `bronze-weather` (`spark_checkpoints` volume; Spark does not commit Kafka broker offsets) |
+| `events.local.feed` | 3 | `city_id` | 30 days | `bronze-events` (`spark_checkpoints` volume) |
+| `orders.pos.stream` | 6 | `pin_code` | 7 days | `bronze-orders`, `hot-clickhouse` (`spark_checkpoints` volume) |
 | `dlq.ingestion.errors` | 3 | `source_topic` | 14 days | Manual / Health monitor |
 
 ### Frozen JSON Payload Contracts (`shared/schemas.py`)
@@ -152,7 +152,7 @@ Broker internal address: `kafka:9092` (host `localhost:29092`). Created idempote
 
 ## 2.4 PySpark 4.1.4 Three-Job Architecture (`lakehouse/`)
 
-Runtime image: `apache/spark:4.1.4-java17-python3`
+Runtime image: `apache/spark:4.1.4-python3`
 Maven Packages (Guardrail #6):
 `org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0,org.apache.iceberg:iceberg-aws-bundle:1.12.0,org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.4`
 
@@ -180,7 +180,7 @@ spark = (
 ### Job 1: `lakehouse/stream_kafka_to_bronze.py` (Continuous Micro-Batch)
 * Reads `weather.raw.hourly`, `events.local.feed`, and `orders.pos.stream` as **three independent Structured Streaming queries** inside one Spark driver (`trigger(processingTime="15 seconds")`).
 * Parses JSON schema cleanly, preserves `raw_json` string column for full audit replay, adds `ingested_at_utc`, and appends to `geosurge_lake.bronze.*`.
-* Checkpoints stored in `s3://geosurge-warehouse/checkpoints/bronze/{stream_name}/`.
+* Checkpoints stored in `file:///var/lib/spark-checkpoints/bronze/{stream_name}/` (named volume `spark_checkpoints` for atomic POSIX renames, avoiding SeaweedFS S3 directory-marker conflicts on Spark 4.1 `verifyNewCheckpointDirectory`).
 
 ### Job 2: `lakehouse/stream_hot_actuals_to_clickhouse.py` (Hot Path `< 10s`)
 * Reads `orders.pos.stream` with a **1-minute tumbling window** (`withWatermark("event_ts_utc", "2 minutes")`) in `outputMode("update")` grouped by `(pin_code, city_id, cohort, window_start_utc)` (`trigger(processingTime="5 seconds")`).
