@@ -10,9 +10,9 @@
 
 ## 1. Executive Summary of What Is Locked In
 
-All architectural decisions, schemas, ports, protocols, ML feature contracts, hysteresis state machines, API specifications, Docker Compose memory budgets, and deployment strategies are **frozen and cross-verified** across the 9 documentation files in this bundle.
+All core architectural contracts, schemas, ports, protocols, hysteresis state machines, REST specifications, and Docker Compose profiles are **cross-verified** across the 10 documentation files in this bundle (only Decision #4 Cloud-Lite Path B remains open in `AGENT.md` Section 5).
 
-There are **zero open architectural ambiguities**. Every service name, port, Kafka topic, Iceberg table, ClickHouse column, PostgreSQL table, REST endpoint, HMAC header, and directory path is identical across every document.
+Every service name, port, Kafka topic, Iceberg table, ClickHouse column, PostgreSQL table, REST endpoint, HMAC header, and directory path is aligned across every document.
 
 ### Finalized Decisions Ledger
 | Decision Area | Locked Choice | Rationale |
@@ -22,7 +22,7 @@ There are **zero open architectural ambiguities**. Every service name, port, Kaf
 | **Streaming & Lakehouse** | Apache Kafka 4.4.0 (KRaft), PySpark 4.1.4, Apache Iceberg 1.12.0, SeaweedFS (S3) | Modern 2026 Lakehouse stack; avoids deprecated ZooKeeper and archived MinIO. |
 | **OLAP & OLTP Separation** | ClickHouse (`geosurge_olap`) + PostgreSQL 17 (`geosurge_oltp` & `airflow_meta`) | Millisecond columnar analytical queries separated cleanly from ACID rule/webhook state. |
 | **Forecasting & Orchestration** | LightGBM + SHAP + Apache Airflow 3.4.0 (TaskFlow API) | Interpretable tabular GBDT with counterfactual spike scoring (`0–100`) and industry-standard orchestration. |
-| **Ad-Tech Activation** | FastAPI Hysteresis Engine + Meta v27.0 / Google Ads v18 Adapters + Built-In Sandbox | Production-shaped HMAC-signed, idempotent webhooks with zero external ad-account approval blockers. |
+| **Ad-Tech Activation** | FastAPI Hysteresis Engine + Meta v27.0 / Google Ads v26 Adapters + Built-In Sandbox | Production-shaped HMAC-signed, idempotent webhooks with zero external ad-account approval blockers. |
 | **Primary UI / Optional UI** | Streamlit 1.67.0 (`dashboard/`) for MVP; Next.js 16 + TypeScript (`dashboard_nextjs/`) in Doc 7 | Delivers a complete Python+SQL MVP within schedule while preserving an enterprise SaaS upgrade path. |
 | **Cloud Deployment** | Dual Blueprint: **Path A** (Student Credits Linux VM + Caddy HTTPS) & **Path B** ($0 Split PaaS Cloud-Lite) | Team chooses at Stage 4 based on available student credits vs. zero-cost uptime preference. |
 
@@ -72,11 +72,13 @@ Implement ONLY the current micro-step cleanly, adhere strictly to all 10 Archite
 | `AGENT.md` | Living progress tracker, 10 guardrails, 17-step checklist & solved-issues log |
 | `docs/01_SYSTEM_ARCHITECTURE.md` | Topology, 7 ADRs, interconnectivity matrix, scaling & 16 GB / 3-Node LAN setup |
 | `docs/02_DATA_PIPELINE_AND_STORAGE.md` | Open-Meteo batching, Kafka 4.4.0 topics, PySpark 4.1.4 3-job split, Iceberg 1.12.0 & ClickHouse |
-| `docs/03_ML_FORECASTING_ENGINE.md` | Causal POS math, 33 features, counterfactual LightGBM, spike calibration, SHAP & Airflow 3.4.0 |
+| `docs/03_ML_FORECASTING_ENGINE.md` | Causal POS math, 30 features, counterfactual LightGBM, spike calibration, SHAP & Airflow 3.4.0 |
 | `docs/04_API_AND_TRIGGER_ENGINE.md` | FastAPI contracts, PostgreSQL 17 DDL, hysteresis state machine, HMAC webhooks & Ad Sandbox |
 | `docs/05_FRONTEND_AND_OBSERVABILITY.md` | Streamlit 1.67.0 4-view UI, geo-holdout Welch's t-test iROAS & unified health observability |
 | `docs/06_MILESTONES_AND_DEPLOYMENT.md` | Option B file tree, Docker profiles, 17 atomic micro-steps, Mumbai Monsoon E2E demo & Cloud paths |
 | `docs/07_OPTIONAL_TYPESCRIPT_SAAS_UI.md` | Optional post-MVP Next.js 16 + TypeScript + `openapi-typescript` SaaS frontend upgrade |
+
+*(Note: Doc 4 & Doc 6 reference Meta v27.0 and Google Ads v26 — updated from sunsetted v18.)*
 
 ---
 

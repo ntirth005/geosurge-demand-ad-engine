@@ -44,13 +44,13 @@ dashboard/
 * **Visual Elements:**
   1. Validated rule-creation form enforcing client- and server-side hysteresis gap (`reset_threshold <= trigger_threshold - 10`), platform selector (`META`, `GOOGLE`, `BOTH`), cooldown slider (`15–360 min`), and `max_multiplier` (`1.05x–2.50x`).
   2. Visual **Hysteresis Band Diagram** illustrating the deadband between Trigger and Reset thresholds so evaluators immediately understand how GeoSurge prevents bid flapping.
-  3. One-click **"Evaluate Rules Now"** button calling `POST /internal/evaluate-now` during live demonstrations.
+  3. One-click **"Evaluate Rules Now"** button calling `POST /api/v1/rules/evaluate` during live demonstrations (no `/internal/*` secret needed client-side).
 
 ### View 3: Webhook Audit Trail & Ad Sandbox Inspector (`views/webhook_audit.py`)
 * **Endpoints:** `GET /api/v1/webhooks/logs` & `GET http://ad-sandbox:8001/sandbox/campaigns` (proxied via `GET /api/v1/webhooks/sandbox-campaigns`)
 * **Visual Elements:**
   1. Filterable audit table showing `created_at_utc` (rendered in IST), `pin_code`, `cohort`, `action` (`BOOST_START`, `BOOST_RESET`, `SUPPRESSED_CONTROL`, `SUPPRESSED_BUDGET_CAP`), `http_status`, `attempt_count`, and `latency_ms`.
-  2. Expandable JSON payload drawer displaying the exact Meta v27.0 / Google Ads v18 request body, `Idempotency-Key`, and verified `X-GeoSurge-Signature` badge.
+  2. Expandable JSON payload drawer displaying the exact Meta v27.0 / Google Ads v26 request body, `Idempotency-Key`, and verified `X-GeoSurge-Signature` badge.
   3. Live **Ad Sandbox State Table** proving real-time budget mutations in INR paise.
 
 ### View 4: Geo-Holdout Incrementality & iROAS Analyzer (`views/iroas_analytics.py`)
@@ -63,16 +63,17 @@ dashboard/
 
 ## 5.3 Geo-Holdout Incrementality Mathematics (`engine/routers/analytics.py`)
 
-To avoid bias from baseline size differences across pin codes, GeoSurge normalizes hourly GMV by each pin code's static baseline capacity $B_p$ (`baseline_hourly_orders * avg_order_value_inr`):
+To avoid bias from baseline size differences across pin codes, GeoSurge normalizes hourly GMV by each pin code's static baseline capacity $B_p \cdot \text{AOV}_p$ (`baseline_hourly_orders * avg_order_value_inr` looked up from `shared/pincodes.json` / `geo_holdout_assignments`):
 
-1. **Normalized Pin-Hour Revenue Index ($r_{p,t}$):**
-   $$r_{p,t} = \frac{\text{actual\_gmv\_inr}_{p,t}}{B_p \cdot \text{AOV}_p}$$
+1. **Normalized Pin-Hour Revenue Index ($r_{p,t}$) & Pin-Level Mean ($\bar{r}_p$):**
+   $$r_{p,t} = \frac{\text{actual\_gmv\_inr}_{p,t}}{B_p \cdot \text{AOV}_p}, \qquad \bar{r}_p = \frac{1}{H_p} \sum_{t=1}^{H_p} r_{p,t}$$
 2. **Treatment vs. Control Mean Lift:**
    $$\text{Lift \%} = \frac{\bar{r}_{\text{treatment}} - \bar{r}_{\text{control}}}{\max(\bar{r}_{\text{control}}, 10^{-6})} \times 100$$
 3. **Incremental GMV & Incremental ROAS (iROAS):**
-   $$\text{Incremental GMV} = \sum_{p \in T} \left(\text{GMV}_p - \text{BaselineGMV}_p \cdot \bar{r}_{\text{control}}\right), \qquad \text{iROAS} = \frac{\text{Incremental GMV}}{\max(\text{Incremental Ad Spend}_T, 1.0)}$$
-4. **Welch's Two-Sample $t$-Test (Unequal Variances):**
-   Computed via `scipy.stats.ttest_ind(treatment_series, control_series, equal_var=False)` to output exact `t_stat` and two-tailed `p_value`.
+   $$\text{Incremental GMV} = \sum_{p \in T} \left(\text{GMV}_p - H_p \cdot B_p \cdot \text{AOV}_p \cdot \bar{r}_{\text{control}}\right), \qquad \text{iROAS} = \frac{\text{Incremental GMV}}{\max(\text{Incremental Ad Spend}_T, 1.0)}$$
+   *(where $H_p$ is the number of observed hours for pin $p$ in the selected window, ensuring multi-day windows are scaled accurately).*
+4. **Welch's Two-Sample $t$-Test (Pin-Level Independent Units):**
+   Computed across pin-level means $\bar{r}_p$ (`N = 15` Treatment vs. `N = 15` Control, or `5 vs 5` per city) via `scipy.stats.ttest_ind(treatment_pin_means, control_pin_means, equal_var=False)` to avoid hourly autocorrelation inflating false-positive significance.
 
 ---
 
@@ -81,9 +82,9 @@ To avoid bias from baseline size differences across pin codes, GeoSurge normaliz
 Every Python service (`ingestion/`, `lakehouse/`, `forecasting/`, `engine/`, `ad_sandbox/`) emits **structured JSON logs** (`structlog` / Python JSON formatter) with keys: `ts_utc`, `service`, `level`, `pin_code`, `trace_id`, `event`, `latency_ms`.
 
 `GET /api/v1/system/health` aggregates six real-time health probes (2-second timeout each):
-1. **Kafka 4.4.0:** Broker metadata reachability + consumer group lag for `cg-bronze-orders` and `cg-hot-clickhouse`.
+1. **Kafka 4.4.0 & Spark Checkpoint Lag:** Broker metadata reachability + partition lag derived from Spark Structured Streaming S3 checkpoint offsets (`s3://geosurge-warehouse/checkpoints/bronze/orders/` and `hot-clickhouse/`) vs. Kafka end offsets (since Spark does not commit to Kafka consumer groups).
 2. **Iceberg REST + SeaweedFS S3:** `GET http://iceberg-rest:8181/v1/config` + S3 bucket head check.
-3. **ClickHouse:** `SELECT max(scored_at_utc) FROM geosurge_olap.gold_demand_scores` → reports `latest_score_age_sec` (warns if `> 4500s`).
+3. **ClickHouse:** `SELECT max(scored_at_utc) FROM geosurge_olap.gold_demand_scores` → reports `latest_score_age_sec` (warns if `> 4500s`) and `hot_orders_minute` freshness.
 4. **PostgreSQL 17:** `SELECT 1` + active pool connections.
 5. **Ad Sandbox:** `GET http://ad-sandbox:8001/sandbox/health`.
 6. **DLQ Alarm:** Count of messages in `dlq.ingestion.errors` within the last 1 hour (`WARN` if `> 0`).

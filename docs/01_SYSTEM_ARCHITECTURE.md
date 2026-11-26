@@ -59,7 +59,7 @@ GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path f
                                 ▼                                  ▼
                ┌───────────────────────────────────────────────────────────────────┐
                │                 CLICKHOUSE OLAP (geosurge_olap)                   │
-               │  hot_orders_minute │ gold_demand_scores │ hourly_actuals_forecast │
+               │  hot_orders_minute │ gold_demand_scores │ hourly_actuals_vs_forecast│
                └────────────────────────────────┬──────────────────────────────────┘
                                                 │ ClickHouse HTTP (:8123)
                                                 ▼
@@ -75,7 +75,7 @@ GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path f
                                ┌──────────────────────────┐  ┌─────────────────────┐
                                │ STREAMLIT 1.67 DASHBOARD │  │ AD SANDBOX RECEIVER │
                                │ (dashboard/, :8501)      │  │ (ad_sandbox/, :8001)│
-                               │ Heatmap│Rules│Audit│iROAS│  │ Meta v27 │ Google18 │
+                               │ Heatmap│Rules│Audit│iROAS│  │ Meta v27 │ Google26 │
                                └──────────────────────────┘  └─────────────────────┘
 ```
 
@@ -104,7 +104,7 @@ GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path f
 * **Trade-off:** Faster training on 30 pin codes × 90 days (~64,800 hourly rows), superior leaf-wise handling of non-linear rain/AQI thresholds, and exact per-pin-code SHAP attribution JSON for business stakeholders.
 
 ### ADR-06: Production-Shaped Webhook Adapters + Built-In Ad Sandbox
-* **Decision:** Format outbound payloads identically to **Meta Marketing API v27.0** and **Google Ads API v18**, signed with HMAC-SHA256 and sent to our own FastAPI receiver (`ad_sandbox/`).
+* **Decision:** Format outbound payloads identically to **Meta Marketing API v27.0** and **Google Ads API v26**, signed with HMAC-SHA256 and sent to our own FastAPI receiver (`ad_sandbox/`).
 * **Trade-off:** Avoids Meta/Google business-verification delays and preserves deterministic, offline-reproducible demos while demonstrating real idempotency, retry backoff, and signature verification.
 
 ### ADR-07: Streamlit 1.67.0 Primary UI + Optional Phase 2 Next.js Blueprint
@@ -120,12 +120,12 @@ GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path f
 | `ingestion/weather_poller` | Open-Meteo APIs | `api.open-meteo.com:443` & `air-quality-api.open-meteo.com:443` | — | HTTPS GET / JSON | Keyless (batched 30 pins = 1 req/poll) |
 | `ingestion/*` | `kafka` | `kafka:9092` | `29092` | Kafka Binary / JSON UTF-8 | Partitioned by `pin_code` / `city_id` |
 | `ingestion/pos_simulator` | `engine` | `engine:8000` | `8000` | HTTP GET `/internal/active-boosts` | Internal service token header |
-| `lakehouse/*` (PySpark) | `kafka` | `kafka:9092` | `29092` | Spark Kafka Source | Consumer groups `cg-bronze`, `cg-hot` |
-| `lakehouse/*` (PySpark) | `iceberg-rest` | `iceberg-rest:8181` | `8181` | Iceberg REST Catalog HTTP | Catalog `geosurge_lake` |
-| `lakehouse/*` & `iceberg-rest` | `seaweedfs-s3` | `seaweedfs-s3:8333` | `8333` | AWS S3v4 API / Parquet | `geosurge_admin` / `geosurge_secret_key` |
+| `lakehouse/*` (PySpark) | `kafka` | `kafka:9092` | `29092` | Spark Kafka Source | S3 checkpoints (no Kafka group offset commits) |
+| `lakehouse/*` (PySpark) | `iceberg-rest` | `iceberg-rest:8181` | `8181` | Iceberg REST Catalog HTTP | Catalog `geosurge_lake` (`tabulario/iceberg-rest` + Postgres JDBC) |
+| `lakehouse/*` & `iceberg-rest` | `seaweedfs-s3` | `seaweedfs-s3:8333` | `8333` | AWS S3v4 API / Parquet | `geosurge_admin` / `geosurge_secret_key` (`-s3.config` JSON, `us-east-1`) |
 | `lakehouse/*` & `forecasting/*` | `clickhouse` | `clickhouse:8123` | `8123` / `9000` | ClickHouse HTTP / Native | DB `geosurge_olap`, user `geosurge` |
-| `airflow-*` | `postgres` | `postgres:5432` | `5432` | PostgreSQL Wire | DB `airflow_meta` |
-| `airflow-*` | `lakehouse` & `forecasting` | Local Task / DockerExec | — | Airflow 3.4 TaskFlow | Triggers hourly & weekly DAGs |
+| `airflow-*` | `postgres` | `postgres:5432` | `5432` | PostgreSQL Wire | DB `airflow_meta` (Airflow 3 `apiserver` + `scheduler` + `dag-processor`) |
+| `airflow-*` | `lakehouse` & `forecasting` | DockerOperator / Local Task | — | Airflow 3.4 TaskFlow | Custom `dags/Dockerfile` runs ML locally & invokes `spark-runner` via `DockerOperator` (`/var/run/docker.sock`) |
 | `engine` (FastAPI) | `clickhouse` | `clickhouse:8123` | `8123` | HTTP JSONEachRow (`clickhouse-connect`) | Read-only analytical queries |
 | `engine` (FastAPI) | `postgres` | `postgres:5432` | `5432` | Asyncpg / SQLAlchemy 2.0 | DB `geosurge_oltp` (ACID locks) |
 | `engine` (Dispatcher) | `ad-sandbox` | `ad-sandbox:8001` | `8001` | HTTP POST / Meta & Google JSON | `X-GeoSurge-Signature` + `Idempotency-Key` |
@@ -138,11 +138,11 @@ GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path f
 
 1. **Kafka Partitioning:** `weather.raw.hourly` and `orders.pos.stream` use **6 partitions keyed by `pin_code`**. This guarantees strict chronological ordering per pin code while allowing up to 6 parallel Spark consumer tasks across machines.
 2. **Iceberg Hidden Partitioning:** Bronze and Silver tables partition by `days(event_ts_utc)` and `city_id`. Queries filtering a single city or 7-day window prune >90% of Parquet files via Iceberg manifest metadata before Spark reads a byte.
-3. **ClickHouse Sorting Key (`ORDER BY`):** `gold_demand_scores` uses `ORDER BY (city_id, pin_code, forecast_hour_utc)` so pin-code lookups and city-wide heatmaps execute binary index seeks in `< 20 ms`.
+3. **ClickHouse Sorting Key (`ORDER BY`) & `FINAL` Semantics:** `gold_demand_scores` uses `ReplacingMergeTree(scored_at_utc)` with `ORDER BY (city_id, pin_code, forecast_hour_utc)` so pin-code lookups and city-wide heatmaps execute binary index seeks in `< 20 ms`. All `SELECT` queries against `ReplacingMergeTree` tables (`hot_orders_minute`, `gold_demand_scores`, `hourly_actuals`, `hourly_ad_spend`) MUST use `FINAL` (or `argMax`) to avoid reading stale pre-merge duplicates.
 4. **Idempotent Retries & Exactly-Once Semantics:**
    * Spark Bronze & Hot streams persist checkpoints in `s3://geosurge-warehouse/checkpoints/`.
    * Silver & Gold batch jobs use Iceberg `MERGE INTO` keyed on `(pin_code, hour_utc)` so re-running an hour never creates duplicate rows.
-   * Outbound ad webhooks use deterministic `UUIDv5(NAMESPACE_DNS, f"{rule_id}:{pin_code}:{hour_bucket}:{action}")` as `Idempotency-Key`, ensuring network retries never double-boost an ad campaign.
+   * Outbound ad webhooks use deterministic `UUIDv5(NAMESPACE_DNS, f"{rule_id}:{pin_code}:{hour_bucket_utc}:{action}:{platform}:{state_seq}")` as `Idempotency-Key`, ensuring network retries never double-boost an ad campaign while allowing clean re-triggers after resets.
 
 ---
 
@@ -154,13 +154,13 @@ All services share bridge network `geosurge-net`. Never run all heavy profiles s
 | Service | Profile(s) | Hard `mem_limit` | CPU Cap | Role |
 | :--- | :--- | :--- | :--- | :--- |
 | `kafka` (4.4.0 KRaft) | `core`, `full` | `1200m` | `1.0` | Message broker |
-| `seaweedfs-s3` | `core`, `full` | `512m` | `0.5` | S3 object storage (`geosurge-warehouse`) |
-| `iceberg-rest` | `core`, `full` | `512m` | `0.5` | Iceberg 1.12 REST catalog |
+| `seaweedfs-s3` | `core`, `full` | `512m` | `0.5` | S3 object storage (`geosurge-warehouse`; do not publish internal `:8080` volume port to host) |
+| `iceberg-rest` | `core`, `full` | `512m` | `0.5` | Iceberg 1.12 REST catalog (`tabulario/iceberg-rest` backed by Postgres `iceberg_meta`) |
 | `clickhouse` | `core`, `full` | `1536m` | `1.5` | OLAP serving store (`geosurge_olap`) |
-| `postgres` (17) | `core`, `full` | `512m` | `0.5` | OLTP + Airflow metadata |
+| `postgres` (17) | `core`, `full` | `512m` | `0.5` | OLTP + Airflow + Iceberg catalog metadata |
 | `ingestion` | `streaming`, `full` | `512m` | `0.5` | Weather, Events & POS producers |
-| `spark-runner` (4.1.4) | `streaming`, `full` | `2560m` | `2.0` | Streaming Bronze/Hot + Batch Silver/Gold |
-| `airflow-apiserver` + `scheduler` | `ml-batch`, `full` | `3072m` | `2.0` | Airflow 3.4.0 DAG orchestration |
+| `spark-runner` (4.1.4) | `streaming`, `full` | `2560m` | `2.0` | PySpark streaming driver (keep streaming queries in 1 JVM to fit 2.5 GB; run batch separately) |
+| `airflow-apiserver` + `scheduler` + `dag-processor` | `ml-batch`, `full` | `3072m` | `2.0` | Airflow 3.4.0 orchestration (`dags/Dockerfile` + `DockerOperator` → `spark-runner`; requires standalone `dag-processor` in 3.x) |
 | `engine` (FastAPI) | `serving`, `full` | `512m` | `0.5` | REST API + Hysteresis + Dispatcher |
 | `ad-sandbox` | `serving`, `full` | `256m` | `0.25` | Mock Meta/Google Ads receiver |
 | `dashboard` (Streamlit) | `serving`, `full` | `512m` | `0.5` | 4-view analytical command center |
@@ -175,6 +175,6 @@ For live viva demonstrations, distribute services across your 3 teammates' lapto
 
 | Machine | Teammate Owner | Assigned Containers | Peak RAM | Exposed LAN Endpoints |
 | :--- | :--- | :--- | :--- | :--- |
-| **Node A** (`192.168.1.10`) | Data/ML Lead | `kafka`, `seaweedfs-s3`, `iceberg-rest`, `spark-runner` | `~4.8 GB` | `:29092`, `:8333`, `:8181`, `:4040` |
-| **Node B** (`192.168.1.11`) | ML/UI Lead | `clickhouse`, `airflow-*`, `ingestion`, `dashboard` | `~5.6 GB` | `:8123`, `:8080`, `:8501` |
-| **Node C** (`192.168.1.12`) | Backend Lead | `postgres`, `engine`, `ad-sandbox` | `~1.3 GB` | `:5432`, `:8000`, `:8001` |
+| **Node A** (`192.168.1.10`) | Data/ML Lead | `kafka` (dual `INTERNAL://kafka:9092` + `EXTERNAL://${NODE_A_IP}:29092`), `seaweedfs-s3`, `iceberg-rest`, `spark-runner` | `~4.8 GB` | `:29092`, `:8333`, `:8181`, `:4040` |
+| **Node B** (`192.168.1.11`) | ML/UI Lead | `clickhouse`, `airflow-*` (using `POSTGRES_HOST=${NODE_C_IP}`), `ingestion`, `dashboard` | `~5.6 GB` | `:8123`, `:8080`, `:8501` |
+| **Node C** (`192.168.1.12`) | Backend Lead | `postgres` (`geosurge_oltp`, `airflow_meta`, `iceberg_meta`), `engine`, `ad-sandbox` | `~1.3 GB` | `:5432`, `:8000`, `:8001` |

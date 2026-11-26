@@ -33,10 +33,10 @@ geosurge-demand-ad-engine/
 │   └── causal_demand.py              # Single source of truth for POS causal physics
 ├── infra/
 │   ├── kafka/init_topics.sh          # Creates 4 KRaft topics idempotently
-│   ├── seaweedfs/init_bucket.sh      # Creates s3://geosurge-warehouse
+│   ├── seaweedfs/init_bucket.sh      # Creates s3://geosurge-warehouse (+ s3_config.json IAM)
 │   ├── iceberg/init_tables.sql       # Bronze / Silver / Gold Iceberg 1.12.0 DDL
-│   ├── clickhouse/01_init_olap.sql   # ClickHouse geosurge_olap tables
-│   ├── postgres/01_init_oltp.sql     # Postgres 17 geosurge_oltp + airflow_meta DBs
+│   ├── clickhouse/01_init_olap.sql   # ClickHouse geosurge_olap tables & view
+│   ├── postgres/01_init_oltp.sql     # Postgres 17 geosurge_oltp, airflow_meta & iceberg_meta + 30-pin seed
 │   └── caddy/Caddyfile               # Auto-HTTPS reverse proxy for Cloud Path A
 ├── ingestion/
 │   ├── Dockerfile
@@ -44,17 +44,18 @@ geosurge-demand-ad-engine/
 │   ├── events_feeder.py              # Local events & IPL stream producer
 │   └── pos_simulator.py              # Closed-loop causal POS stream generator
 ├── lakehouse/
-│   ├── Dockerfile                    # apache/spark:4.1.4-java17 + Iceberg 1.12.0 jars cached
+│   ├── Dockerfile                    # apache/spark:4.1.4-java17-python3 + Iceberg 1.12.0 jars cached (build context: .)
 │   ├── spark_session.py              # Shared Iceberg REST + SeaweedFS SparkSession builder
 │   ├── stream_kafka_to_bronze.py     # Job 1: Continuous Kafka -> Bronze Iceberg
 │   ├── stream_hot_actuals_to_clickhouse.py  # Job 2: POS Kafka -> ClickHouse (< 10s)
 │   └── batch_medallion_silver_gold.py       # Job 3: Hourly MERGE INTO Silver & Gold
 ├── forecasting/
 │   ├── backfill.py                   # 90-day real Open-Meteo archive + causal POS backfill
-│   ├── features.py                   # Exact 33-feature spatio-temporal transformer
+│   ├── features.py                   # Exact 30-feature spatio-temporal transformer
 │   ├── train.py                      # Chronological LightGBM trainer + WAPE/Precision@10%
 │   └── score.py                      # Counterfactual spike score + SHAP -> Iceberg & ClickHouse
 ├── dags/
+│   ├── Dockerfile                    # Extends apache/airflow:3.4.0 (+ ML libs + DockerOperator)
 │   ├── dag_hourly_medallion_and_score.py
 │   └── dag_weekly_retrain_and_compact.py
 ├── engine/
@@ -66,7 +67,7 @@ geosurge-demand-ad-engine/
 │   └── services/{hysteresis.py, adapters.py, dispatcher.py}
 ├── ad_sandbox/
 │   ├── Dockerfile
-│   └── main.py                       # Meta v27.0 & Google Ads v18 HMAC receiver
+│   └── main.py                       # Meta v27.0 & Google Ads v26 HMAC receiver
 ├── dashboard/
 │   ├── Dockerfile
 │   ├── app.py
@@ -99,8 +100,8 @@ geosurge-demand-ad-engine/
 * **Commit:** `feat(shared): bootstrap repo, 30 metro pin codes, schemas and causal demand model [Step 1.1]`
 
 #### Step 1.2: Core Infrastructure Stack (`docker-compose.yml` `core` Profile)
-* **Files:** `docker-compose.yml` (`kafka` 4.4.0 KRaft, `seaweedfs-s3`, `iceberg-rest`, `clickhouse`, `postgres` 17 — all with explicit `mem_limit` caps from Doc 1), `infra/kafka/init_topics.sh`, `infra/seaweedfs/init_bucket.sh`, `infra/clickhouse/01_init_olap.sql`, `infra/postgres/01_init_oltp.sql`.
-* **Verification Gate:** `docker compose --profile core up -d` followed by healthy status on all 5 services, 4 Kafka topics listed, `geosurge-warehouse` bucket reachable, ClickHouse `geosurge_olap` tables created, Postgres `geosurge_oltp` + `airflow_meta` initialized.
+* **Files:** `docker-compose.yml` (`kafka` 4.4.0 KRaft, `seaweedfs-s3` with `-s3.config` and without host `:8080`, `iceberg-rest` `tabulario/iceberg-rest` backed by Postgres, `clickhouse`, `postgres` 17 — all with explicit `mem_limit` caps from Doc 1 and root build `context: .` for services needing `shared/`), `infra/kafka/init_topics.sh`, `infra/seaweedfs/init_bucket.sh`, `infra/clickhouse/01_init_olap.sql`, `infra/postgres/01_init_oltp.sql`.
+* **Verification Gate:** `docker compose --profile core up -d` followed by healthy status on all 5 services, 4 Kafka topics listed, `geosurge-warehouse` bucket reachable, ClickHouse `geosurge_olap` tables & view created, Postgres `geosurge_oltp` (with 30 seeded pins) + `airflow_meta` + `iceberg_meta` initialized.
 * **Commit:** `infra(core): add docker-compose core profile and kafka/s3/olap/oltp init scripts [Step 1.2]`
 
 #### Step 1.3: Live Ingestion Connectors (`ingestion/`) `[BENCHMARK]`
@@ -110,7 +111,7 @@ geosurge-demand-ad-engine/
 * **Commit:** `feat(ingestion): add batched Open-Meteo poller, events feeder and causal POS simulator [Step 1.3]`
 
 #### Step 1.4: PySpark 4.1.4 Streaming to Iceberg 1.12.0 Bronze Tables `[BENCHMARK]`
-* **Files:** `lakehouse/Dockerfile` (pre-caches `iceberg-spark-runtime-4.1_2.13:1.12.0` + `iceberg-aws-bundle:1.12.0`), `infra/iceberg/init_tables.sql`, `lakehouse/spark_session.py`, `lakehouse/stream_kafka_to_bronze.py` + `streaming` profile in `docker-compose.yml`.
+* **Files:** `lakehouse/Dockerfile` (extends `apache/spark:4.1.4-java17-python3`, pre-caches `iceberg-spark-runtime-4.1_2.13:1.12.0` + `iceberg-aws-bundle:1.12.0`), `infra/iceberg/init_tables.sql`, `lakehouse/spark_session.py`, `lakehouse/stream_kafka_to_bronze.py` + `streaming` profile in `docker-compose.yml`.
 * **Verification Gate:** Start `streaming` profile for 2 minutes; query `SELECT count(*) FROM geosurge_lake.bronze.weather_raw` and `bronze.pos_orders` via Spark SQL → non-zero rows with Parquet files persisted inside SeaweedFS `s3://geosurge-warehouse/`.
 * **Benchmark to Log:** Kafka → Bronze Iceberg p95 micro-batch latency (`README.md` Section 6).
 * **Commit:** `data(lakehouse): add PySpark 4.1.4 Kafka-to-Iceberg 1.12.0 Bronze streaming job [Step 1.4]`
@@ -147,17 +148,17 @@ geosurge-demand-ad-engine/
 
 #### Step 3.1: 90-Day Real Open-Meteo Archive Backfill & Causal Dataset Builder
 * **Files:** `forecasting/backfill.py`.
-* **Verification Gate:** Run `python -m forecasting.backfill --days 90`; verify `~64,800` hourly rows (30 pins × 90 days × 24h) written cleanly into `geosurge_lake.gold.hourly_demand_features` with real archived weather/AQI + causal POS orders.
+* **Verification Gate:** Run `python -m forecasting.backfill --days 90`; verify `~64,800` hourly rows (30 pins × 90 days × 24h) written cleanly into **both** `geosurge_lake.silver.spatiotemporal_hourly` and `geosurge_lake.gold.hourly_demand_features` (including historical Treatment storm-boost episodes for geo-holdout power and Day-1 7-day lag history) with real archived weather/AQI + causal POS orders.
 * **Commit:** `ml(forecasting): add 90-day Open-Meteo archive backfill and causal POS dataset builder [Step 3.1]`
 
-#### Step 3.2: 33-Feature Builder, Counterfactual LightGBM Trainer & SHAP Scorer `[BENCHMARK]`
+#### Step 3.2: 30-Feature Builder, Counterfactual LightGBM Trainer & SHAP Scorer `[BENCHMARK]`
 * **Files:** `forecasting/features.py`, `forecasting/train.py`, `forecasting/score.py`, `tests/test_forecasting_pipeline.py`.
 * **Verification Gate:** Run `python -m forecasting.train` then `python -m forecasting.score --horizon-hours 24` then `pytest tests/test_forecasting_pipeline.py -v`. Assert holdout WAPE `< 12.0%`, Precision@Top-10% `> 0.80` (beating seasonal naive baseline), valid `top_drivers_json` SHAP output, and `720` scored rows (30 pins × 24h) synced to ClickHouse `gold_demand_scores`.
 * **Benchmark to Log:** Holdout WAPE, RMSE, Precision@Top-10% vs. Seasonal Naive Baseline.
-* **Commit:** `ml(forecasting): implement 33-feature counterfactual LightGBM trainer and SHAP scorer [Step 3.2]`
+* **Commit:** `ml(forecasting): implement 30-feature counterfactual LightGBM trainer and SHAP scorer [Step 3.2]`
 
 #### Step 3.3: Apache Airflow 3.4.0 Orchestration (`ml-batch` Profile & TaskFlow DAGs)
-* **Files:** `dags/dag_hourly_medallion_and_score.py`, `dags/dag_weekly_retrain_and_compact.py`, `ml-batch` profile in `docker-compose.yml` (`apache/airflow:3.4.0`, `3072m` cap).
+* **Files:** `dags/Dockerfile`, `dags/dag_hourly_medallion_and_score.py`, `dags/dag_weekly_retrain_and_compact.py`, `ml-batch` profile in `docker-compose.yml` (custom Airflow 3.4.0 image, `airflow-apiserver` + `airflow-scheduler` + `airflow-dag-processor` + `airflow db migrate` init + `/var/run/docker.sock` for `DockerOperator` → `spark-runner`, `3072m` total cap).
 * **Verification Gate:** `docker compose --profile core --profile ml-batch up -d`; verify both DAGs parse with zero import errors in Airflow 3.4 UI (`:8080`) and trigger a successful manual run of `dag_hourly_medallion_and_score`.
 * **Commit:** `feat(dags): add Airflow 3.4.0 hourly medallion-scoring and weekly retrain-compact DAGs [Step 3.3]`
 
@@ -187,16 +188,16 @@ geosurge-demand-ad-engine/
 
 #### Step 4.2: Streamlit Views 3 & 4 + Unified System Health Banner
 * **Files:** `dashboard/views/webhook_audit.py`, `dashboard/views/iroas_analytics.py`, `dashboard/components/health_banner.py`.
-* **Verification Gate:** Verify Webhook Audit drawer displays Meta v27.0 / Google Ads v18 payloads + HMAC badges, Ad Sandbox campaign table reflects live mutations, View 4 renders Welch's t-test iROAS lift, and Health Banner reports live Kafka/ClickHouse/Postgres/Iceberg status.
+* **Verification Gate:** Verify Webhook Audit drawer displays Meta v27.0 / Google Ads v26 payloads + HMAC badges, Ad Sandbox campaign table reflects live mutations, View 4 renders Welch's t-test iROAS lift, and Health Banner reports live Kafka/ClickHouse/Postgres/Iceberg status.
 * **Commit:** `ui(dashboard): add webhook audit inspector, iROAS analyzer and health banner [Step 4.2]`
 
 #### Step 4.3: End-to-End Mumbai Monsoon Demo, 3-Laptop LAN Override & Final Benchmarks `[BENCHMARK]`
 * **Files:** `scripts/simulate_mumbai_monsoon.py`, `docker-compose.lan.yml`, `tests/test_e2e_monsoon_flow.py`.
 * **Verification Gate:** Execute `python scripts/simulate_mumbai_monsoon.py --pin-code 400053 --control-pair 400058 --rain-mm 24.5` and `pytest tests/test_e2e_monsoon_flow.py -v`:
-  1. Injects severe rain into Treatment pin `400053` (Andheri West) and Control pin `400058` (Andheri East).
+  1. Injects severe rain into Treatment pin `400053` (Andheri West) and Control pin `400058` (Andheri East) (plus optional `--cohort-burst` across Mumbai Treatment vs. Control pins for live Welch's t-test lift `> +15%, p < 0.05`).
   2. Within `< 60s`: spike score crosses `>= 75`, `400053` enters `BOOST_ACTIVE`, signed Meta + Google webhooks mutate `ad_sandbox` budgets, while `400058` logs `SUPPRESSED_CONTROL`.
-  3. Capture final peak RAM (`docker stats --no-stream`), E2E latency, and Geo-Holdout iROAS lift + p-value into `README.md` Section 6.
-* **Benchmark to Log:** E2E storm latency, Geo-Holdout iROAS lift + Welch's p-value, Peak RAM footprint.
+  3. Capture final peak RAM (`docker stats --no-stream`) for both `core + serving` (`< 6.5 GB`) and E2E `core + streaming + serving` (`< 9.5 GB`), E2E latency, and Geo-Holdout iROAS lift + p-value into `README.md` Section 6.
+* **Benchmark to Log:** E2E storm latency, Geo-Holdout iROAS lift + Welch's p-value, Peak RAM footprint (`core + serving` and E2E demo).
 * **Commit:** `test(deploy): add Mumbai Monsoon E2E demo harness, 3-node LAN compose and benchmarks [Step 4.3]`
 
 #### Step 4.4: Cloud Portfolio Deployment (Path A or Path B)
@@ -209,9 +210,9 @@ geosurge-demand-ad-engine/
 ## 6.3 Three-Laptop LAN Cluster Override (`docker-compose.lan.yml`)
 
 Set static LAN IPs in `.env` on all three teammates' laptops (`NODE_A_IP=192.168.1.10`, `NODE_B_IP=192.168.1.11`, `NODE_C_IP=192.168.1.12`):
-* **Node A (Data Lakehouse):** Runs `kafka` (advertising `PLAINTEXT://${NODE_A_IP}:29092`), `seaweedfs-s3`, `iceberg-rest`, `spark-runner`.
-* **Node B (OLAP, ML & UI):** Runs `clickhouse`, `airflow-*`, `ingestion`, `dashboard` (pointed at `API_BASE_URL=http://${NODE_C_IP}:8000`).
-* **Node C (Backend & Sandbox):** Runs `postgres`, `engine` (pointed at `CLICKHOUSE_HOST=${NODE_B_IP}`), `ad-sandbox`.
+* **Node A (Data Lakehouse):** Runs `kafka` (dual listeners: `INTERNAL://kafka:9092` + `EXTERNAL://${NODE_A_IP}:29092`), `seaweedfs-s3`, `iceberg-rest` (`POSTGRES_HOST=${NODE_C_IP}`), `spark-runner` (`KAFKA_BOOTSTRAP_SERVERS=kafka:9092`, `CLICKHOUSE_HOST=${NODE_B_IP}`).
+* **Node B (OLAP, ML & UI):** Runs `clickhouse`, `airflow-*` (`POSTGRES_HOST=${NODE_C_IP}`, `ICEBERG_REST_URI=http://${NODE_A_IP}:8181`, `S3_ENDPOINT=http://${NODE_A_IP}:8333`, `ENGINE_URL=http://${NODE_C_IP}:8000`), `ingestion` (`KAFKA_BOOTSTRAP_SERVERS=${NODE_A_IP}:29092`, `ENGINE_URL=http://${NODE_C_IP}:8000`), `dashboard` (`API_BASE_URL=http://${NODE_C_IP}:8000`).
+* **Node C (Backend & Sandbox):** Runs `postgres`, `engine` (`CLICKHOUSE_HOST=${NODE_B_IP}`, `KAFKA_BOOTSTRAP_SERVERS=${NODE_A_IP}:29092`, `ICEBERG_REST_URI=http://${NODE_A_IP}:8181`, `S3_ENDPOINT=http://${NODE_A_IP}:8333`), `ad-sandbox` (`POSTGRES_HOST=postgres`).
 
 ---
 
@@ -222,7 +223,7 @@ Set static LAN IPs in `.env` on all three teammates' laptops (`NODE_A_IP=192.168
 * **Setup:**
   1. Install Docker Engine + Compose v2; open firewall ports `80` and `443` only (keep `5432`, `8123`, `9092` private on localhost).
   2. Point a free/student subdomain (e.g., `geosurge.yourdomain.dev` via Namecheap GitHub Student Pack) to the VM IP.
-  3. Run `docker compose --profile core --profile streaming --profile serving up -d` + `caddy` container using `infra/caddy/Caddyfile` to reverse-proxy `/` → `dashboard:8501` and `/api/*` + `/docs` → `engine:8000` with automatic Let's Encrypt TLS.
+  3. Run `docker compose --profile core --profile streaming --profile serving up -d` + `caddy` container using `infra/caddy/Caddyfile` to reverse-proxy `/` → `dashboard:8501` and `/api/*` + `/docs` → `engine:8000` with automatic Let's Encrypt TLS (keeping `/internal/*` unexposed externally; View 2 triggers `POST /api/v1/rules/evaluate`).
   4. Run `airflow` via cron/on-demand container (`docker compose run --rm`) every hour to save 3 GB RAM 24/7.
 
 ### Path B: Zero-Cost Split PaaS ("Cloud-Lite" Portfolio Mode — `$0/month`)

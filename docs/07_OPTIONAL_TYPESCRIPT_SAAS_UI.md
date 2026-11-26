@@ -8,7 +8,7 @@
 
 ## 7.1 Why This Upgrade Requires Zero Backend Changes
 
-Because `engine/` exposes a strict, typed OpenAPI 3.1 contract (`http://localhost:8000/openapi.json`) and CORS middleware configured via `ALLOWED_ORIGINS`, `dashboard_nextjs/` drops straight in alongside or in place of Streamlit `dashboard/` with **end-to-end compile-time type safety**.
+Because `engine/` exposes a strict, typed OpenAPI 3.1 contract (`http://localhost:8000/openapi.json`) and CORS middleware configured via `ALLOWED_ORIGINS`—including UI-safe `POST /api/v1/rules/evaluate` and `GET /api/v1/webhooks/sandbox-campaigns` routes so browser clients never hold `X-Internal-Token`—`dashboard_nextjs/` drops straight in alongside or in place of Streamlit `dashboard/` with **end-to-end compile-time type safety**.
 
 ---
 

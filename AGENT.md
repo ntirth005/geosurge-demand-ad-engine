@@ -8,8 +8,8 @@
 
 * **Active Stage:** `Stage 1 — Infrastructure, Shared Contracts & Streaming Ingestion`
 * **Next Micro-Step to Execute:** `Step 1.1 — Repository Bootstrap, Shared Schemas & 30 Indian Metro Pin Codes`
-* **Last Completed Step:** `Step 0.0 — Design Documentation Finalized (Docs 01–07 + README + AGENT + HANDOFF)`
-* **Active Blockers:** `None`
+* **Last Completed Step:** `Step 0.2 — Applied Decisions 1A, 2A, 3, and 5A`
+* **Active Blockers:** `1 open design decision remaining before Step 1.1 (#4 Cloud-Lite Path B; see Section 5)`
 * **Target Deployment Mode:** `Local Single-Node (16 GB Docker Profiles)`
 
 ---
@@ -21,7 +21,7 @@
 3. **No Multi-Stream Spark Watermark Stalls:** Never perform a streaming stream-to-stream join between `weather.raw.hourly`, `events.local.feed`, and `orders.pos.stream`. Follow Doc 2's 3-job split (`stream_kafka_to_bronze.py`, `stream_hot_actuals_to_clickhouse.py`, `batch_medallion_silver_gold.py`).
 4. **Batched Open-Meteo Quota Discipline:** Poll all 30 pin codes in **1 batched HTTP request** using comma-separated `latitude` and `longitude` arrays. Never issue 30 sequential HTTP calls per poll cycle.
 5. **No MinIO:** Use **SeaweedFS S3** (`http://seaweedfs-s3:8333`, bucket `geosurge-warehouse`). Never reintroduce archived MinIO images.
-6. **Strict Iceberg + Spark Version Alignment:** Pin `apache/spark:4.1.4-java17` with `org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0` and `org.apache.iceberg:iceberg-aws-bundle:1.12.0` together. Never mismatch Spark/Scala/Iceberg versions.
+6. **Strict Iceberg + Spark Version Alignment:** Pin `apache/spark:4.1.4-java17-python3` with `org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0` and `org.apache.iceberg:iceberg-aws-bundle:1.12.0` together. Never mismatch Spark/Scala/Iceberg versions or omit Python 3.
 7. **Zero Data-Leakage in ML:** Split train/validation chronologically (never random `train_test_split`). Compute counterfactual baseline demand with weather shocks zeroed out (`precip=0`, `temp_anomaly=0`, `aqi_baseline`, `event_impact=0`).
 8. **Hard Control-Group Isolation:** Pin codes marked `cohort = 'CONTROL'` in `geo_holdout_assignments` MUST evaluate to `SUPPRESSED_CONTROL` in `engine/` and NEVER dispatch an outbound webhook to `ad_sandbox/`.
 9. **Decoupled Streamlit UI:** `dashboard/` MUST ONLY call `engine/` REST endpoints (`http://engine:8000/api/v1/...`). Never import `clickhouse-connect`, `psycopg`, `pyspark`, or `lightgbm` inside `dashboard/`.
@@ -56,7 +56,7 @@
 
 ### Stage 3 — Counterfactual ML Engine, Airflow 3.4, FastAPI & Ad-Trigger Engine
 - [ ] **Step 3.1** — 90-day Open-Meteo archive backfill + causal historical POS dataset generator (`forecasting/backfill.py`)
-- [ ] **Step 3.2** — 33-feature builder + Counterfactual LightGBM training, WAPE/Precision@K evaluation & SHAP (`forecasting/train.py`, `forecasting/score.py`) `[BENCHMARK]`
+- [ ] **Step 3.2** — 30-feature builder + Counterfactual LightGBM training, WAPE/Precision@K evaluation & SHAP (`forecasting/train.py`, `forecasting/score.py`) `[BENCHMARK]`
 - [ ] **Step 3.3** — Apache Airflow 3.4.0 Docker profile (`ml-batch`) + TaskFlow DAGs (`dags/dag_hourly_medallion_and_score.py`, `dags/dag_weekly_retrain_and_compact.py`)
 - [ ] **Step 3.4** — PostgreSQL 17 OLTP schema + FastAPI Core REST API (`engine/`) + OpenAPI Swagger contract
 - [ ] **Step 3.5** — Hysteresis Rule Engine, Control-Group Guardrail, HMAC-SHA256 Webhook Dispatcher & `ad_sandbox/` Receiver `[BENCHMARK]`
@@ -76,6 +76,29 @@
 | Date (IST) | Step | Owner / Agent | Summary of Work Completed | Problems Encountered & Exact Fix |
 | :--- | :--- | :--- | :--- | :--- |
 | 2026-11-25 | Step 0.0 | Architect | Finalized GeoSurge (`geosurge-demand-ad-engine`) 10-file design suite with Option B folders and verified Nov 2026 versions (Kafka 4.4.0, Spark 4.1.4, Iceberg 1.12.0, Airflow 3.4.0, Streamlit 1.67.0). | Replaced archived MinIO with SeaweedFS S3; eliminated Spark multi-stream watermark deadlocks via 3-job Medallion split. |
+| 2026-11-26 | Step 0.1 | Audit / Agent | Applied unambiguous architecture, schema, API, ML, and ClickHouse fixes across `README.md`, `HANDOFF.md`, `AGENT.md`, and `docs/01`–`07`. | Fixed `apache/spark:4.1.4-java17-python3` tag, sunsetted Google Ads `v18`→`v26`, Airflow 3 `dag-processor`, ClickHouse `SummingMergeTree` double-counting & view split, Spark `S3FileIO` region/creds, 168h Silver read lookback, Postgres `idempotency_key` & row-lock hold, pin-level Welch's t-test, interventional SHAP & de-boosted retraining, and cross-doc path/API alignment. |
+| 2026-11-26 | Step 0.2 | User / Agent | Applied user-selected design decisions **1A**, **2A**, **3**, and **5A** across docs. | **1A:** Pruned `orders_lag_1h`, `orders_rolling_mean_24h`, and `precip_prob_next_3h` to a clean 30-feature matrix + stored 48h Open-Meteo weather/AQI forecasts (`is_forecast`) in `bronze.weather_raw` for 24h horizon scoring. **2A:** Added `dags/Dockerfile` (`DockerOperator` → `spark-runner` via `docker.sock` + local ML tasks). **3:** Switched daily spend cap to hourly accrual × `platform_count` with `daily_cap_inr = 2500.00` incremental cap (`last_billed_hour_utc` idempotency + cap-triggered `BOOST_RESET`) and calibrated ad elasticity `0.18 → 0.30` (`+20.8%` at `2.0x`) + storm-burst backfill/demo support. **5A:** Locked `active_multiplier` during `BOOST_ACTIVE` until `COOLDOWN`. |
+
+### Audit Edit Changelog (2026-11-26 — Step 0.1)
+* **`AGENT.md`:** Fixed Guardrail #6 Spark image tag (`-python3`) so PySpark has Python 3; logged audit changes and remaining decision #4 below.
+* **`README.md` & `HANDOFF.md`:** Updated sunsetted Google Ads `v18` → `v26` (matching Nov 2026); separated `core + serving` (`< 6.5 GB`) vs. E2E demo (`< 9.5 GB`) RAM targets in `README.md`; updated `HANDOFF.md` status note.
+* **`docs/01_SYSTEM_ARCHITECTURE.md`:** Aligned ClickHouse table/view name (`hourly_actuals_vs_forecast`), Google Ads `v26`, `Idempotency-Key` (`:{platform}:{state_seq}`), `ReplacingMergeTree` `FINAL` query rule, Spark S3 checkpoint tracking (no Kafka group commits), SeaweedFS `-s3.config` + `us-east-1` + no host `:8080` clash, `tabulario/iceberg-rest` Postgres persistence (`iceberg_meta`), Airflow 3 `dag-processor`, `spark-runner` single-JVM streaming note, and 3-Laptop LAN dual-listener Kafka + host env vars.
+* **`docs/02_DATA_PIPELINE_AND_STORAGE.md`:** Fixed `config/` → `shared/events_calendar_2026.json` (Guardrail #1); added Open-Meteo JSON array parsing, weighted rate note, hourly forecast fields, and `pos_simulator.py` graceful `1.0x` fallback when `engine` is offline; fixed `events.local.feed` `pin_code: null` for city-wide events + explicit spatial join; added `s3.region` + S3 creds to `spark_session.py` and `-python3` Spark image; fixed `hot_orders_minute` double-counting by switching from `SummingMergeTree` to `ReplacingMergeTree(updated_at_utc)` with `outputMode("update")`; added `raw_json` to `bronze.pos_orders` and `avg_order_value_inr` to `silver.spatiotemporal_hourly`; clarified `lookback_hours + 168h` Silver read window and full 30-pin spatio-temporal spine; split ClickHouse `hourly_actuals` + `hourly_ad_spend` behind `hourly_actuals_vs_forecast` `VIEW` so actuals sync never wipes forecasts or ad spend.
+* **`docs/03_ML_FORECASTING_ENGINE.md`:** Fixed ad-boost confounding in weekly retraining (de-boost `target_order_count / M_ad` or condition on `active_ad_multiplier = 1.0`); added `start_date`/`end_date` for Open-Meteo AQI (`past_days` 92-day cap); neutralized collinear `temp_c`, `temp_delta_2h`, `humidity_pct`, `wind_kmh` in $X_{\text{neutral}}$; switched SHAP to interventional `TreeExplainer(model, data=X_neutral)`; documented Airflow 3 `dag-processor` + ClickHouse enrichment in `score.py`; tightened weekly champion-challenger gate (`challenger_wape <= champion_wape` and `precision_at_10 >= 0.80`) to prevent drift.
+* **`docs/04_API_AND_TRIGGER_ENGINE.md`:** Added `POST /api/v1/rules/evaluate`, `POST /api/v1/webhooks/replay`, and `GET /api/v1/webhooks/sandbox-campaigns` to Frozen REST API Contract (and `409 Conflict` when disabling an active rule); added `airflow_meta`/`iceberg_meta` DB init and 30-pin seeding for `geo_holdout_assignments` + `pin_code_state` (`state_seq`); replaced global `UNIQUE` on `webhook_audit_logs.idempotency_key` with partial unique index for outbound mutations so repeated intra-hour suppressions don't crash; added `sandbox_processed_webhooks` table so out-of-order retries cannot overwrite newer `BOOST_RESET`s; specified `active_rule_id` evaluation during `BOOST_ACTIVE`, async webhook dispatch outside `SELECT ... FOR UPDATE` locks, `hourly_ad_spend` sync, Google Ads `v26`, and raw-body-bytes HMAC verification.
+* **`docs/05_FRONTEND_AND_OBSERVABILITY.md`:** Switched View 2 button to `POST /api/v1/rules/evaluate` (avoiding `/internal/*` secret exposure); updated Google Ads `v26`; fixed `BaselineGMV_p` scaling by $H_p$ hours and changed Welch's $t$-test to pin-level means ($\bar{r}_p$) instead of correlated pin-hours; updated `/api/v1/system/health` lag probe to read Spark S3 checkpoints instead of Kafka consumer groups.
+* **`docs/06_MILESTONES_AND_DEPLOYMENT.md` & `docs/07_OPTIONAL_TYPESCRIPT_SAAS_UI.md`:** Updated Spark `-python3` tag, root `context: .` Docker builds, SeaweedFS IAM/port notes, `iceberg_meta` + 30-pin seed, `backfill.py` populating Silver + Gold, Airflow 3 `dag-processor` + `db migrate`, Google Ads `v26`, Step 4.3 dual RAM measurements, 3-Laptop LAN wiring, Caddy `/api/*` routing, and Doc 7 OpenAPI alignment.
+
+### Decision-Resolution Changelog (2026-11-26 — Step 0.2)
+* **1A (`README.md`, `HANDOFF.md`, `AGENT.md`, `docs/02`, `docs/03`, `docs/06`):** Pruned `orders_lag_1h`, `orders_rolling_mean_24h`, and `precip_prob_next_3h` to a 30-feature horizon-safe matrix (`orders_lag_24h`, `orders_lag_168h`), and updated `weather.raw.hourly` + `bronze.weather_raw` with `is_forecast` + `forecast_issued_at_utc` so 48h Open-Meteo weather/AQI forecasts feed `score.py --horizon-hours 24` without `/v1/archive` skew or storm-lag leakage.
+* **2A (`docs/01`, `docs/03`, `docs/06`):** Added `dags/Dockerfile` (Python ML deps + `apache-airflow-providers-docker`) running Spark Medallion/compaction jobs via `DockerOperator` against `spark-runner` (`/var/run/docker.sock`) while running `forecasting/train.py` & `score.py` directly in Airflow tasks.
+* **3 (`docs/02`, `docs/03`, `docs/04`, `docs/06`):** Updated `daily_cap_inr` to `2500.00` (max daily incremental boost spend IST), added `last_billed_hour_utc` to `pin_code_state`, accrued `(daily_base_budget_inr / 24) * (mult - 1.0) * platform_count` hourly while `BOOST_ACTIVE` (forcing `COOLDOWN` on cap breach), increased ad conversion elasticity from `0.18` to `0.30` (`+20.8%` at `2.0x`), and added multi-pin storm-burst support in `backfill.py` & `simulate_mumbai_monsoon.py --cohort-burst`.
+* **5A (`docs/04`):** Locked `active_multiplier` during `BOOST_ACTIVE` until `COOLDOWN` (no mid-boost `BOOST_UPDATE` webhooks).
+
+**Pending User Decision (Confirm Before Step 1.1):**
+* **#4 — Cloud-Lite Path B (`docs/06`, `docs/04`):**
+  * **Option A (Recommended):** Keep **Path A** (Student Cloud VM + Caddy) as the live full stack, and simplify **Path B** to a pre-scored Postgres demo snapshot (committing/attaching `.joblib` for GitHub Actions `cloud_lite_seed.py` without loading ML inside Render's 512 MB tier).
+  * **Option B:** Formally add Postgres analytical fallback tables, `ANALYTICS_BACKEND` switching, `CLOUD_LITE_EMBED_SANDBOX`, and Cloud-Lite degraded health status into `docs/04`.
 
 ---
 

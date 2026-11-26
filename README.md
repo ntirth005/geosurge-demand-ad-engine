@@ -55,7 +55,7 @@ Streamlit 1.67 Dashboard ◀── FastAPI Engine + Hysteresis ◀── ClickHo
                                        │
                                        ▼  HMAC-SHA256 Signed + Idempotent Webhooks
                               Ad Sandbox Receiver (ad_sandbox/)
-                         [Meta Marketing v27.0 & Google Ads v18 Payloads]
+                         [Meta Marketing v27.0 & Google Ads v26 Payloads]
 ```
 
 ---
@@ -83,10 +83,10 @@ geosurge-demand-ad-engine/
 ├── infra/                         # Init scripts: kafka/, iceberg/, clickhouse/, postgres/, caddy/
 ├── ingestion/                     # Open-Meteo batch poller, events feeder & causal POS simulator
 ├── lakehouse/                     # PySpark 4.1.4 streaming & Medallion Silver/Gold jobs
-├── forecasting/                   # 90-day backfill, 33-feature builder, LightGBM, SHAP & scorer
+├── forecasting/                   # 90-day backfill, 30-feature builder, LightGBM, SHAP & scorer
 ├── dags/                          # Apache Airflow 3.4.0 TaskFlow DAGs
 ├── engine/                        # FastAPI routers, hysteresis state machine & webhook dispatcher
-├── ad_sandbox/                    # Mock Meta v27.0 & Google Ads v18 webhook receiver
+├── ad_sandbox/                    # Mock Meta v27.0 & Google Ads v26 webhook receiver
 ├── dashboard/                     # Streamlit 1.67.0 4-view interactive command center
 ├── dashboard_nextjs/              # [Optional Phase 2] Next.js 16 + TypeScript SaaS UI
 ├── scripts/                       # Demo scripts (simulate_mumbai_monsoon.py) & benchmark runners
@@ -125,7 +125,8 @@ Never jump straight into coding from a single file. Follow this strict reading s
 | **Safety Guardrail** | Control-cohort webhook leakage rate (15 Control pins) | `0.00%` (0 / N events) | `[TBD]` | Step 3.5 |
 | **End-to-End Demo** | Mumbai Monsoon Storm injection → Ad Sandbox mutation | `< 60 s` | `[TBD]` | Step 4.3 |
 | **Commercial Lift** | Geo-Holdout Treatment vs. Control iROAS (Welch's p-value) | `Lift > +15%`, `p < 0.05` | `[TBD]` | Step 4.3 |
-| **Footprint** | Peak RAM in `core + serving` profile on 16 GB host | `< 6.5 GB` | `[TBD]` | Step 4.3 |
+| **Footprint (Serving)** | Peak RAM in `core + serving` profile on 16 GB host | `< 6.5 GB` | `[TBD]` | Step 3.5 |
+| **Footprint (E2E Demo)** | Peak RAM in `core + streaming + serving` E2E flow | `< 9.5 GB` | `[TBD]` | Step 4.3 |
 
 ---
 

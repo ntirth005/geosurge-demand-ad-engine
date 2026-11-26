@@ -20,14 +20,14 @@ engine/
 │   └── models.py          # ORM tables matching infra/postgres/01_init_oltp.sql
 ├── routers/
 │   ├── spikes.py          # GET /api/v1/spikes/live, /api/v1/geo/heatmap
-│   ├── rules.py           # CRUD /api/v1/rules
-│   ├── webhooks.py        # GET /api/v1/webhooks/logs, POST /api/v1/webhooks/replay
+│   ├── rules.py           # CRUD /api/v1/rules + POST /api/v1/rules/evaluate
+│   ├── webhooks.py        # GET /api/v1/webhooks/logs, POST .../replay, GET .../sandbox-campaigns
 │   ├── analytics.py       # GET /api/v1/analytics/incrementality
 │   ├── system.py          # GET /api/v1/system/health
 │   └── internal.py        # POST /internal/evaluate-now, GET /internal/active-boosts
 └── services/
     ├── hysteresis.py      # Deterministic IDLE / BOOST_ACTIVE / COOLDOWN state machine
-    ├── adapters.py        # Meta Marketing API v27.0 & Google Ads v18 payload builders
+    ├── adapters.py        # Meta Marketing API v27.0 & Google Ads v26 payload builders
     └── dispatcher.py      # HMAC-SHA256 signing, UUIDv5 Idempotency-Key & 5x backoff
 ```
 
@@ -35,7 +35,7 @@ engine/
 
 ## 4.2 PostgreSQL 17 OLTP DDL (`infra/postgres/01_init_oltp.sql`)
 
-Database: `geosurge_oltp`. Uses row-level `SELECT ... FOR UPDATE` locks during rule evaluation to guarantee race-free state transitions.
+Database: `geosurge_oltp` (init script also provisions `airflow_meta` & `iceberg_meta` databases and seeds all 30 pin codes from `shared/pincodes.json` into `geo_holdout_assignments` and `pin_code_state` as `'IDLE'`). Uses row-level `SELECT ... FOR UPDATE` locks during rule evaluation to guarantee race-free state transitions, committing state before async HTTP dispatch.
 
 ```sql
 -- 1. Stratified Geo-Holdout Master Assignment (Seeded from shared/pincodes.json)
@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS geo_holdout_assignments (
     zone_name VARCHAR(80) NOT NULL,
     cohort VARCHAR(16) NOT NULL CHECK (cohort IN ('TREATMENT', 'CONTROL')),
     daily_base_budget_inr NUMERIC(10,2) NOT NULL DEFAULT 5000.00,
-    daily_cap_inr NUMERIC(10,2) NOT NULL DEFAULT 15000.00,
+    daily_cap_inr NUMERIC(10,2) NOT NULL DEFAULT 2500.00, -- Max incremental boost spend per pin/day (IST)
     updated_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -66,13 +66,15 @@ CREATE TABLE IF NOT EXISTS ad_rules (
     CONSTRAINT chk_hysteresis_gap CHECK (reset_threshold <= trigger_threshold - 10)
 );
 
--- 3. Live Hysteresis State Machine per Pin Code
+-- 3. Live Hysteresis State Machine per Pin Code (Seeded with 30 IDLE rows at init)
 CREATE TABLE IF NOT EXISTS pin_code_state (
     pin_code VARCHAR(10) PRIMARY KEY REFERENCES geo_holdout_assignments(pin_code),
     current_state VARCHAR(20) NOT NULL CHECK (current_state IN ('IDLE', 'BOOST_ACTIVE', 'COOLDOWN')),
     active_rule_id UUID REFERENCES ad_rules(rule_id),
     active_multiplier NUMERIC(4,2) NOT NULL DEFAULT 1.00,
     last_spike_score NUMERIC(5,2) NOT NULL DEFAULT 0.00,
+    state_seq INT NOT NULL DEFAULT 0,
+    last_billed_hour_utc TIMESTAMPTZ,
     state_entered_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     cooldown_until_utc TIMESTAMPTZ,
     updated_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -91,7 +93,7 @@ CREATE TABLE IF NOT EXISTS daily_spend_ledger (
 -- 5. Full Webhook & Suppression Audit Trail
 CREATE TABLE IF NOT EXISTS webhook_audit_logs (
     log_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    idempotency_key UUID NOT NULL UNIQUE,
+    idempotency_key UUID NOT NULL,
     pin_code VARCHAR(10) NOT NULL,
     city_id VARCHAR(8) NOT NULL,
     cohort VARCHAR(16) NOT NULL,
@@ -105,10 +107,15 @@ CREATE TABLE IF NOT EXISTS webhook_audit_logs (
     http_status INT,
     response_body JSONB,
     attempt_count INT NOT NULL DEFAULT 0,
-    delivery_status VARCHAR(24) NOT NULL CHECK (delivery_status IN ('DELIVERED', 'FAILED', 'SUPPRESSED')),
+    delivery_status VARCHAR(24) NOT NULL CHECK (delivery_status IN ('PENDING', 'DELIVERED', 'FAILED', 'SUPPRESSED')),
     latency_ms INT,
     created_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Enforce strict idempotency uniqueness for outbound mutations without crashing repeated intra-hour suppressions
+CREATE UNIQUE INDEX IF NOT EXISTS uq_webhook_outbound_idempotency
+    ON webhook_audit_logs (idempotency_key)
+    WHERE action IN ('BOOST_START', 'BOOST_RESET');
 
 -- 6. Built-In Ad Sandbox Campaign State (Written by ad_sandbox/)
 CREATE TABLE IF NOT EXISTS sandbox_ad_campaigns (
@@ -123,6 +130,14 @@ CREATE TABLE IF NOT EXISTS sandbox_ad_campaigns (
     last_signature_verified BOOLEAN NOT NULL DEFAULT FALSE,
     updated_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 7. Ad Sandbox Full Idempotency Ledger (Prevents out-of-order delayed retries overwriting newer state)
+CREATE TABLE IF NOT EXISTS sandbox_processed_webhooks (
+    idempotency_key UUID PRIMARY KEY,
+    campaign_key VARCHAR(64) NOT NULL REFERENCES sandbox_ad_campaigns(campaign_key),
+    action VARCHAR(24) NOT NULL,
+    processed_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 ```
 
 ---
@@ -133,16 +148,19 @@ Auto-documented at `GET http://localhost:8000/docs` and `GET http://localhost:80
 
 | Method & Path | Purpose | Key Query / Body Params | Primary Response Shape |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/spikes/live` | Ranked live pin-code surge feed | `city_id`, `min_score`, `limit=30` | `{items: [{pin_code, city_id, zone_name, cohort, spike_score, exogenous_lift_pct, recommended_multiplier, current_state, active_multiplier, primary_driver, top_drivers: [...], hot_orders_15m}]}` |
+| `GET /api/v1/spikes/live` | Ranked live pin-code surge feed (joins `gold_demand_scores FINAL`, `hot_orders_minute FINAL`, `pin_code_state`) | `city_id`, `min_score`, `limit=30` | `{items: [{pin_code, city_id, zone_name, cohort, spike_score, exogenous_lift_pct, recommended_multiplier, current_state, active_multiplier, primary_driver, top_drivers: [...], hot_orders_15m}]}` |
 | `GET /api/v1/geo/heatmap` | Geospatial choropleth/bubble payload for all 30 pins | `city_id=ALL`, `horizon_offset_h=0` | `{generated_at_utc, pins: [{pin_code, lat, lon, zone_name, cohort, spike_score, precip_mm, us_aqi, current_state, active_multiplier}]}` |
 | `GET /api/v1/rules` | List all ad-trigger rules | `city_id`, `enabled_only` | `{rules: [AdRuleOut]}` |
 | `POST /api/v1/rules` | Create new hysteresis rule | `{name, city_id, pin_code?, platform, trigger_threshold, reset_threshold, cooldown_minutes, max_multiplier, priority}` | `201 Created` (`AdRuleOut`); validates `reset_threshold <= trigger_threshold - 10` |
-| `PATCH /api/v1/rules/{rule_id}` | Toggle enable/disable or update thresholds | Partial `AdRuleUpdate` | `200 OK` (`AdRuleOut`) |
+| `PATCH /api/v1/rules/{rule_id}` | Toggle enable/disable or update thresholds (returns `409` if disabling a currently active rule) | Partial `AdRuleUpdate` | `200 OK` (`AdRuleOut`) or `409 Conflict` |
 | `DELETE /api/v1/rules/{rule_id}` | Delete rule (blocked if currently active) | `rule_id` | `204 No Content` or `409 Conflict` |
+| `POST /api/v1/rules/evaluate` | UI-safe trigger for immediate rule evaluation pass (Streamlit / Next.js View 2) | — | `{evaluated_pins, boosts_started, boosts_reset, suppressed_control, suppressed_budget}` |
 | `GET /api/v1/webhooks/logs` | Paginated audit trail + HMAC & status | `city_id`, `action`, `delivery_status`, `limit=50` | `{total, items: [WebhookAuditOut]}` |
-| `GET /api/v1/analytics/incrementality` | Geo-Holdout Treatment vs. Control iROAS + Welch's t-test | `city_id=ALL`, `window_days=7` | `{treatment_gmv, control_gmv, incremental_gmv, incremental_ad_spend, iroas, lift_pct, t_stat, p_value, is_significant, by_city: [...]}` |
-| `GET /api/v1/system/health` | Unified stack observability probe | — | `{overall_status, services: {kafka, clickhouse, postgres, iceberg_rest, seaweedfs, ad_sandbox}, kafka_consumer_lag, latest_score_age_sec}` |
-| `POST /internal/evaluate-now` | Trigger immediate rule evaluation pass (Airflow / Demo script) | Header `X-Internal-Token` | `{evaluated_pins, boosts_started, boosts_reset, suppressed_control, suppressed_budget}` |
+| `POST /api/v1/webhooks/replay` | Re-dispatch a `FAILED` webhook audit entry using original `idempotency_key` | `{log_id}` | `200 OK` (`WebhookAuditOut`) |
+| `GET /api/v1/webhooks/sandbox-campaigns` | Proxy `ad-sandbox:8001/sandbox/campaigns` for dashboard View 3 | — | `{campaigns: [SandboxCampaignOut]}` |
+| `GET /api/v1/analytics/incrementality` | Geo-Holdout Treatment vs. Control iROAS + pin-level Welch's t-test | `city_id=ALL`, `window_days=7` | `{treatment_gmv, control_gmv, incremental_gmv, incremental_ad_spend, iroas, lift_pct, t_stat, p_value, is_significant, by_city: [...]}` |
+| `GET /api/v1/system/health` | Unified stack observability probe | — | `{overall_status, services: {kafka, clickhouse, postgres, iceberg_rest, seaweedfs, ad_sandbox}, kafka_checkpoint_lag, latest_score_age_sec}` |
+| `POST /internal/evaluate-now` | Internal service trigger for rule evaluation pass (Airflow / Demo script) | Header `X-Internal-Token` | `{evaluated_pins, boosts_started, boosts_reset, suppressed_control, suppressed_budget}` |
 | `GET /internal/active-boosts` | Active multipliers consumed by `pos_simulator.py` | Header `X-Internal-Token` | `{"400053": 1.85, "560034": 1.45}` |
 
 ---
@@ -151,19 +169,21 @@ Auto-documented at `GET http://localhost:8000/docs` and `GET http://localhost:80
 
 Evaluated per pin code inside a single Postgres transaction (`SELECT ... FROM pin_code_state WHERE pin_code = :p FOR UPDATE`):
 
-1. **Rule Matching & Priority:** Select enabled rules matching `pin_code` (exact match beats city-wide wildcard `pin_code IS NULL` beats `city_id = 'ALL'`), tie-broken by highest `priority`, then newest `created_at_utc`.
+1. **Rule Matching & Priority:** When `current_state == 'BOOST_ACTIVE'`, ALWAYS evaluate reset threshold and target platform against `pin_code_state.active_rule_id` (so editing priorities or rules mid-boost never orphans a pin or sends `BOOST_RESET` to the wrong platform). Otherwise (`IDLE`), select enabled rules matching `pin_code` (exact match beats city-wide wildcard `pin_code IS NULL` beats `city_id = 'ALL'`), tie-broken by highest `priority`, then newest `created_at_utc`.
 2. **Hard Control-Group Guardrail (Guardrail #8):**
    If `cohort == 'CONTROL'` and `spike_score >= rule.trigger_threshold`:
    * DO NOT transition state to `BOOST_ACTIVE`.
    * DO NOT invoke webhook dispatcher.
-   * Write `webhook_audit_logs` row with `action = 'SUPPRESSED_CONTROL'`, `delivery_status = 'SUPPRESSED'`, `applied_multiplier = 1.00`.
-3. **Daily IST Spend Cap Guardrail:**
-   Convert `NOW()` to `Asia/Kolkata` date (`spend_date_ist`). Compute incremental hourly budget cost:
-   $$\Delta \text{cost} = \frac{\text{daily\_base\_budget\_inr}}{24} \cdot (\text{target\_multiplier} - 1.0)$$
-   If `committed_spend_inr + delta_cost > daily_cap_inr`, log `action = 'SUPPRESSED_BUDGET_CAP'`, `delivery_status = 'SUPPRESSED'`, and keep state unchanged.
-4. **Deterministic State Transitions:**
-   * **`IDLE` → `BOOST_ACTIVE`:** Triggered when `spike_score >= rule.trigger_threshold`. Set `active_multiplier = min(recommended_multiplier, rule.max_multiplier)`. Dispatch `BOOST_START` webhook.
-   * **`BOOST_ACTIVE` → `COOLDOWN`:** Triggered ONLY when `spike_score < rule.reset_threshold` (at least 10 points below trigger threshold to eliminate bid flapping). Reset `active_multiplier = 1.00`, set `cooldown_until_utc = NOW() + rule.cooldown_minutes`. Dispatch `BOOST_RESET` webhook.
+   * Write `webhook_audit_logs` row with `action = 'SUPPRESSED_CONTROL'`, `delivery_status = 'SUPPRESSED'`, `applied_multiplier = 1.00` (using unique eval-scoped UUID or deduplicating per hour cleanly without `UniqueViolation`).
+3. **Daily IST Spend Cap Guardrail (Hourly Accrual × Platforms):**
+   Convert `NOW()` to `Asia/Kolkata` date (`spend_date_ist`), truncated to `current_hour_utc` for idempotent hourly billing (`last_billed_hour_utc`). Compute incremental hourly cost across active platforms (`platform_count = 2` if `rule.platform == 'BOTH'` else `1`):
+   $$\Delta \text{cost} = \frac{\text{daily\_base\_budget\_inr}}{24} \cdot (\text{target\_multiplier} - 1.0) \cdot \text{platform\_count}$$
+   * When `IDLE` and `committed_spend_inr + delta_cost > daily_cap_inr`, log `action = 'SUPPRESSED_BUDGET_CAP'`, `delivery_status = 'SUPPRESSED'`, and keep state `IDLE`.
+   * When already `BOOST_ACTIVE` and `current_hour_utc > last_billed_hour_utc`, accrue `delta_cost` if within cap (recording `hourly_ad_spend` in ClickHouse); if `committed_spend_inr + delta_cost > daily_cap_inr`, log `SUPPRESSED_BUDGET_CAP` and transition `BOOST_ACTIVE` → `COOLDOWN` (`BOOST_RESET`) so spending stops immediately.
+4. **Deterministic State Transitions & Non-Blocking Lock Release (Locked Mid-Boost Multiplier):**
+   * **`IDLE` → `BOOST_ACTIVE`:** Triggered when `spike_score >= rule.trigger_threshold`. Increment `state_seq`, set `active_multiplier = min(recommended_multiplier, rule.max_multiplier)`, record `last_billed_hour_utc = current_hour_utc` and initial `delta_cost` in `daily_spend_ledger`, persist audit intent (`delivery_status = 'PENDING'`), commit transaction to release the Postgres row lock, then dispatch `BOOST_START` webhook asynchronously (also syncing spend into ClickHouse `geosurge_olap.hourly_ad_spend`).
+   * **While `BOOST_ACTIVE` (No Mid-Boost Churn):** `active_multiplier` remains **locked** until `COOLDOWN` (no mid-boost `BOOST_UPDATE` webhooks); only hourly spend accrual and `reset_threshold` / cap checks occur.
+   * **`BOOST_ACTIVE` → `COOLDOWN`:** Triggered when `spike_score < active_rule.reset_threshold` (at least 10 points below trigger threshold to eliminate bid flapping) OR when the daily IST spend cap is exceeded. Increment `state_seq`, reset `active_multiplier = 1.00`, set `cooldown_until_utc = NOW() + active_rule.cooldown_minutes`, commit row lock release, then dispatch `BOOST_RESET` webhook asynchronously.
    * **`COOLDOWN` → `IDLE`:** Triggered when `NOW() >= cooldown_until_utc`. No webhook needed; pin code becomes eligible for future surges.
 
 ---
@@ -189,7 +209,7 @@ Evaluated per pin code inside a single Postgres transaction (`SELECT ... FROM pi
   }
   ```
   *(Budget represented in minor currency units — INR paise — matching real Meta API specifications.)*
-* **Google Ads API v18 (`POST http://ad-sandbox:8001/v18/customers/900200/campaignBudgets:mutate`):**
+* **Google Ads API v26 (`POST http://ad-sandbox:8001/v26/customers/900200/campaignBudgets:mutate`):**
   ```json
   {
     "operations": [
@@ -211,11 +231,11 @@ Evaluated per pin code inside a single Postgres transaction (`SELECT ... FROM pi
   ```
 
 ### Security, Idempotency & Retry Policy (`engine/services/dispatcher.py`)
-* **HMAC-SHA256 Header:** `X-GeoSurge-Signature: sha256=<hmac.new(WEBHOOK_SECRET, canonical_json_bytes, hashlib.sha256).hexdigest()>`
-* **Idempotency Header:** `Idempotency-Key: <uuid5(NAMESPACE_DNS, f"{rule_id}:{pin_code}:{hour_bucket_utc}:{action}:{platform}")>`
-* **Retry Backoff:** Up to **5 attempts** on HTTP `5xx` or network timeout with exponential backoff (`0.5s`, `1s`, `2s`, `4s`, `8s` + jitter). Records final `attempt_count`, `http_status`, `latency_ms`, and `delivery_status` in `webhook_audit_logs`.
+* **HMAC-SHA256 Header:** `X-GeoSurge-Signature: sha256=<hmac.new(WEBHOOK_SECRET, canonical_json_bytes, hashlib.sha256).hexdigest()>` — `dispatcher.py` sends raw `content=canonical_json_bytes` (`Content-Type: application/json`), and `ad_sandbox` verifies directly over `await request.body()` (never re-serialized JSON).
+* **Idempotency Header:** `Idempotency-Key: <uuid5(NAMESPACE_DNS, f"{rule_id}:{pin_code}:{hour_bucket_utc}:{action}:{platform}:{state_seq}")>`
+* **Retry Backoff:** Up to **5 attempts** on HTTP `5xx` or network timeout with exponential backoff (`0.5s`, `1s`, `2s`, `4s`, `8s` + jitter) executed outside the PostgreSQL `FOR UPDATE` transaction lock. Updates final `attempt_count`, `http_status`, `latency_ms`, and `delivery_status` in `webhook_audit_logs`.
 
 ### Built-In Ad Sandbox Receiver (`ad_sandbox/main.py`, Port `8001`)
-* Verifies `X-GeoSurge-Signature` using `hmac.compare_digest` (rejects tampered requests with `401 Unauthorized`).
-* Deduplicates via `last_idempotency_key` (returns `200 OK` with `{"deduplicated": true}` on replay without double-mutating budget).
+* Verifies `X-GeoSurge-Signature` using `hmac.compare_digest` over raw request bytes (rejects tampered requests with `401 Unauthorized`).
+* Deduplicates via `sandbox_processed_webhooks` (`idempotency_key` primary key + monotonic timestamp guard so out-of-order retries cannot overwrite newer `BOOST_RESET` mutations; returns `200 OK` with `{"deduplicated": true}` on replay).
 * Persists active budget state into `sandbox_ad_campaigns` and exposes `GET /sandbox/campaigns` and `GET /sandbox/health` for live UI inspection and E2E assertions.
