@@ -121,8 +121,8 @@ Never jump straight into coding from a single file. Follow this strict reading s
 | **Streaming** | Kafka → Bronze Iceberg end-to-end micro-batch latency (p95) | `< 15 s` on 16 GB laptop | `3.68 s steady-state p95 (median 2.20 s; cold batch-0 18.81 s)` | Step 1.4 |
 | **Hot Path** | POS Kafka event → ClickHouse `hot_orders_minute` visibility | `< 10 s` | `9.49 s p95 (median 5.48 s; steady max 6.61 s across BLR/BOM/DEL)` | Step 2.1 |
 | **OLAP Query** | ClickHouse 30-pin heatmap aggregation latency (p95) | `< 50 ms` | `12.28 ms p95 (median 9.21 ms, min 7.8 ms, max 25.07 ms; 100 runs)` | Step 2.3 |
-| **ML Accuracy** | LightGBM Validation WAPE (90-day time-series split) | `< 12.0%` | `[TBD]` | Step 3.2 |
-| **Spike Recall** | Precision@Top-10% demand surges vs. naive baseline | `> 0.80` (and `+25%` vs baseline) | `[TBD]` | Step 3.2 |
+| **ML Accuracy** | LightGBM Validation WAPE (90-day time-series split) | `< 12.0%` | `7.10% holdout WAPE, RMSE 18.36 (vs Seasonal Naive 10.30% WAPE, RMSE 28.29)` | Step 3.2 |
+| **Spike Recall** | Precision@Top-10% demand surges vs. naive baseline | `> 0.80` (and `+25%` vs baseline) | `0.8241 Precision@Top-10% (+348.9% rel. vs Seasonal Naive 0.1836; raw lift 0.7855 vs 0.1636)` | Step 3.2 |
 | **Trigger Engine** | Hysteresis evaluation + HMAC webhook dispatch (p95) | `< 120 ms` | `[TBD]` | Step 3.5 |
 | **Safety Guardrail** | Control-cohort webhook leakage rate (15 Control pins) | `0.00%` (0 / N events) | `[TBD]` | Step 3.5 |
 | **End-to-End Demo** | Mumbai Monsoon Storm injection → Ad Sandbox mutation | `< 60 s` | `[TBD]` | Step 4.3 |
