@@ -1,4 +1,4 @@
-FROM apache/spark:4.1.4-java17-python3
+FROM apache/spark:4.1.4-scala2.13-java17-python3-ubuntu
 
 USER root
 

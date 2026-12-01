@@ -64,7 +64,7 @@ services:
       - geosurge-net
 
   seaweedfs-s3:
-    image: chrislusf/seaweedfs:3.85
+    image: chrislusf/seaweedfs:4.56
     container_name: geosurge-seaweedfs-s3
     profiles: ["core", "full"]
     restart: unless-stopped
@@ -173,7 +173,7 @@ services:
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-geosurge_admin}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-geosurge_secret_key}
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8181/v1/config >/dev/null || exit 1"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8181 && printf 'GET /v1/config HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
       interval: 10s
       timeout: 5s
       retries: 10
