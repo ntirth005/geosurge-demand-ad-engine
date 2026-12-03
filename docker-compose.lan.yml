@@ -1,0 +1,82 @@
+# ==============================================================================
+# GeoSurge 3-Laptop LAN Distributed Cluster Override (Doc 6 Section 6.3)
+# Combine with: docker compose -f docker-compose.yml -f docker-compose.lan.yml ...
+#   Node A (Data Lakehouse): kafka, seaweedfs-s3, iceberg-rest, spark-runner
+#   Node B (OLAP, ML & UI):  clickhouse, airflow-*, ingestion, dashboard
+#   Node C (Backend):        postgres, engine, ad-sandbox
+# ==============================================================================
+
+services:
+  kafka:
+    environment:
+      KAFKA_EXTERNAL_HOST: ${NODE_A_IP:-192.168.1.10}
+
+  iceberg-rest:
+    depends_on: !reset []
+    environment:
+      POSTGRES_HOST: ${NODE_C_IP:-192.168.1.12}
+      S3_ENDPOINT: http://${NODE_A_IP:-192.168.1.10}:8333
+
+  spark-runner:
+    depends_on: !reset []
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${NODE_A_IP:-192.168.1.10}:29092
+      ICEBERG_REST_URI: http://${NODE_A_IP:-192.168.1.10}:8181
+      S3_ENDPOINT: http://${NODE_A_IP:-192.168.1.10}:8333
+      CLICKHOUSE_HOST: ${NODE_B_IP:-192.168.1.11}
+
+  ingestion:
+    depends_on: !reset []
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${NODE_A_IP:-192.168.1.10}:29092
+      ENGINE_URL: http://${NODE_C_IP:-192.168.1.12}:8000
+
+  airflow-init:
+    depends_on: !reset []
+    environment:
+      POSTGRES_HOST: ${NODE_C_IP:-192.168.1.12}
+      ICEBERG_REST_URI: http://${NODE_A_IP:-192.168.1.10}:8181
+      S3_ENDPOINT: http://${NODE_A_IP:-192.168.1.10}:8333
+      CLICKHOUSE_HOST: ${NODE_B_IP:-192.168.1.11}
+      ENGINE_URL: http://${NODE_C_IP:-192.168.1.12}:8000
+
+  airflow-apiserver:
+    environment:
+      POSTGRES_HOST: ${NODE_C_IP:-192.168.1.12}
+      ICEBERG_REST_URI: http://${NODE_A_IP:-192.168.1.10}:8181
+      S3_ENDPOINT: http://${NODE_A_IP:-192.168.1.10}:8333
+      CLICKHOUSE_HOST: ${NODE_B_IP:-192.168.1.11}
+      ENGINE_URL: http://${NODE_C_IP:-192.168.1.12}:8000
+
+  airflow-scheduler:
+    environment:
+      POSTGRES_HOST: ${NODE_C_IP:-192.168.1.12}
+      ICEBERG_REST_URI: http://${NODE_A_IP:-192.168.1.10}:8181
+      S3_ENDPOINT: http://${NODE_A_IP:-192.168.1.10}:8333
+      CLICKHOUSE_HOST: ${NODE_B_IP:-192.168.1.11}
+      ENGINE_URL: http://${NODE_C_IP:-192.168.1.12}:8000
+
+  airflow-dag-processor:
+    environment:
+      POSTGRES_HOST: ${NODE_C_IP:-192.168.1.12}
+      ICEBERG_REST_URI: http://${NODE_A_IP:-192.168.1.10}:8181
+      S3_ENDPOINT: http://${NODE_A_IP:-192.168.1.10}:8333
+      CLICKHOUSE_HOST: ${NODE_B_IP:-192.168.1.11}
+      ENGINE_URL: http://${NODE_C_IP:-192.168.1.12}:8000
+
+  dashboard:
+    depends_on: !reset []
+    environment:
+      API_BASE_URL: http://${NODE_C_IP:-192.168.1.12}:8000
+
+  engine:
+    environment:
+      CLICKHOUSE_HOST: ${NODE_B_IP:-192.168.1.11}
+      KAFKA_BOOTSTRAP_SERVERS: ${NODE_A_IP:-192.168.1.10}:29092
+      ICEBERG_REST_URI: http://${NODE_A_IP:-192.168.1.10}:8181
+      S3_ENDPOINT: http://${NODE_A_IP:-192.168.1.10}:8333
+      AD_SANDBOX_URL: http://${NODE_C_IP:-192.168.1.12}:8001
+
+  ad-sandbox:
+    environment:
+      POSTGRES_HOST: postgres

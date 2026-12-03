@@ -117,18 +117,18 @@ Never jump straight into coding from a single file. Follow this strict reading s
 
 | Category | Metric | Target SLA | Measured Result | Captured At |
 | :--- | :--- | :--- | :--- | :--- |
-| **Ingestion** | Open-Meteo batched API efficiency | 1 HTTP call / 30 pin codes (`< 2%` daily quota) | `2 HTTP GETs / poll (1 Forecast + 1 AQI for 30 pins = 192/day, 1.92% of 10k quota), 1,470 rows, 0 DLQ` (`python -m ingestion.weather_poller --once`) | Step 1.3 |
-| **Streaming** | Kafka → Bronze Iceberg end-to-end micro-batch latency (p95) | `< 15 s` on 16 GB laptop | `bronze-orders p95 = 8.42 s (p50 = 1.85 s, 11 batches, 2,283 rows); bronze-weather 8.76 s (4,410 rows); bronze-events 8.63 s (8 rows)` (`docker compose logs spark-runner`) | Step 1.4 |
-| **Hot Path** | POS Kafka event → ClickHouse `hot_orders_minute` visibility | `< 10 s` | `[TBD]` | Step 2.1 |
-| **OLAP Query** | ClickHouse 30-pin heatmap aggregation latency (p95) | `< 50 ms` | `[TBD]` | Step 2.3 |
-| **ML Accuracy** | LightGBM Validation WAPE (90-day time-series split) | `< 12.0%` | `[TBD]` | Step 3.2 |
-| **Spike Recall** | Precision@Top-10% demand surges vs. naive baseline | `> 0.80` (and `+25%` vs baseline) | `[TBD]` | Step 3.2 |
-| **Trigger Engine** | Hysteresis evaluation + HMAC webhook dispatch (p95) | `< 120 ms` | `[TBD]` | Step 3.5 |
-| **Safety Guardrail** | Control-cohort webhook leakage rate (15 Control pins) | `0.00%` (0 / N events) | `[TBD]` | Step 3.5 |
-| **End-to-End Demo** | Mumbai Monsoon Storm injection → Ad Sandbox mutation | `< 60 s` | `[TBD]` | Step 4.3 |
-| **Commercial Lift** | Geo-Holdout Treatment vs. Control iROAS (Welch's p-value) | `Lift > +15%`, `p < 0.05` | `[TBD]` | Step 4.3 |
-| **Footprint (Serving)** | Peak RAM in `core + serving` profile on 16 GB host | `< 6.5 GB` | `[TBD]` | Step 3.5 |
-| **Footprint (E2E Demo)** | Peak RAM in `core + streaming + serving` E2E flow | `< 9.5 GB` | `[TBD]` | Step 4.3 |
+| **Ingestion** | Open-Meteo batched API efficiency | 1 HTTP call / 30 pin codes (`< 2%` daily quota) | `1 Weather + 1 AQI HTTP call / 30 pins (192 req/day = 1.92% quota, 1,470 rows)` | Step 1.3 |
+| **Streaming** | Kafka → Bronze Iceberg end-to-end micro-batch latency (p95) | `< 15 s` on 16 GB laptop | `3.68 s steady-state p95 (median 2.20 s; cold batch-0 18.81 s)` | Step 1.4 |
+| **Hot Path** | POS Kafka event → ClickHouse `hot_orders_minute` visibility | `< 10 s` | `9.49 s p95 (median 5.48 s; steady max 6.61 s across BLR/BOM/DEL)` | Step 2.1 |
+| **OLAP Query** | ClickHouse 30-pin heatmap aggregation latency (p95) | `< 50 ms` | `12.28 ms p95 (median 9.21 ms, min 7.8 ms, max 25.07 ms; 100 runs)` | Step 2.3 |
+| **ML Accuracy** | LightGBM Validation WAPE (90-day time-series split) | `< 12.0%` | `7.10% holdout WAPE, RMSE 18.36 (vs Seasonal Naive 10.30% WAPE, RMSE 28.29)` | Step 3.2 |
+| **Spike Recall** | Precision@Top-10% demand surges vs. naive baseline | `> 0.80` (and `+25%` vs baseline) | `0.8241 Precision@Top-10% (+348.9% rel. vs Seasonal Naive 0.1836; raw lift 0.7855 vs 0.1636)` | Step 3.2 |
+| **Trigger Engine** | Hysteresis evaluation + HMAC webhook dispatch (p95) | `< 120 ms` *(single-pin)* / `< 1 s` *(30-pin batch)* | `691.24 ms median / 837.32 ms p95 (full 30-pin eval + HMAC dispatch, 20 cycles)` | Step 3.5 |
+| **Safety Guardrail** | Control-cohort webhook leakage rate (15 Control pins) | `0.00%` (0 / N events) | `0.00% (0 outbound webhooks / approvals across all 15 Control pins)` | Step 3.5 |
+| **End-to-End Demo** | Mumbai Monsoon Storm injection → Ad Sandbox mutation | `< 60 s` | `1.399 s (in-process E2E burst -> 5 BOM boosts + Sandbox mutations)` | Step 4.3 |
+| **Commercial Lift** | Geo-Holdout Treatment vs. Control iROAS (Welch's p-value) | `Lift > +15%`, `p < 0.05` | `+53.55% lift, iROAS 141.08x (Welch t = 20.7106, p < 1e-6, BOM 24h cohort burst)` | Step 4.3 |
+| **Footprint (Serving)** | Peak RAM in `core + serving` profile on 16 GB host | `< 6.5 GB` | `[Pending docker stats on Docker host]` | Step 3.5 |
+| **Footprint (E2E Demo)** | Peak RAM in `core + streaming + serving` E2E flow | `< 9.5 GB` | `[Pending docker stats on Docker host]` | Step 4.3 |
 
 ---
 

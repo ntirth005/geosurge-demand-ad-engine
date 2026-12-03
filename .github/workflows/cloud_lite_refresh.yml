@@ -1,0 +1,26 @@
+name: Cloud-Lite 3-Hourly Score Refresh
+
+on:
+  schedule:
+    - cron: "0 */3 * * *"
+  workflow_dispatch:
+
+jobs:
+  refresh-cloud-lite-scores:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[forecasting]" psycopg2-binary sqlalchemy
+      - name: Seed fresh 24h Open-Meteo scores into Postgres & trigger evaluation
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ENGINE_URL: ${{ secrets.ENGINE_URL }}
+          INTERNAL_SERVICE_TOKEN: ${{ secrets.INTERNAL_SERVICE_TOKEN }}
+        run: |
+          python scripts/cloud_lite_seed.py --horizon-hours 24

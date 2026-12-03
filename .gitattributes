@@ -1,0 +1,2 @@
+# Enforce LF line endings for Linux container shell scripts even on Windows
+*.sh text eol=lf
