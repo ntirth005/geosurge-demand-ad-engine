@@ -7,6 +7,7 @@ import plotly.express as px
 import streamlit as st
 
 from dashboard.api_client import ApiClientError, GeoSurgeApiClient
+from dashboard.components.explainers import explain_incrementality
 
 
 def render_iroas_analytics_view(client: GeoSurgeApiClient, *, city_id: str = "ALL") -> None:
@@ -19,6 +20,14 @@ def render_iroas_analytics_view(client: GeoSurgeApiClient, *, city_id: str = "AL
     except ApiClientError as exc:
         st.error(f"Failed loading incrementality analytics: {exc.detail}")
         return
+
+    verdict = explain_incrementality(data)
+    if verdict["level"] == "success":
+        st.success(f"**{verdict['headline']}**\n\n{verdict['detail']}")
+    elif verdict["level"] == "warning":
+        st.warning(f"**{verdict['headline']}**\n\n{verdict['detail']}")
+    else:
+        st.info(f"**{verdict['headline']}**\n\n{verdict['detail']}")
 
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Incremental ROAS", f"{data.get('iroas', 0.0):.2f}x")
@@ -69,3 +78,11 @@ def render_iroas_analytics_view(client: GeoSurgeApiClient, *, city_id: str = "AL
     if by_city:
         st.markdown("### Per-City Geo-Holdout Breakdown")
         st.dataframe(pd.DataFrame(by_city), use_container_width=True, hide_index=True)
+
+    with st.expander("Under the Hood: How GeoSurge Measures Causal Incrementality & iROAS"):
+        st.markdown(
+            "1. **50/50 Geo-Holdout Split:** Across all 30 Indian metro pin codes, **15 are Treatment** (ads boost during surges) and **15 are matched Control** (ads stay at `1.0x` even during storms).\n"
+            "2. **Baseline Normalization:** Because busy neighborhoods naturally sell more than quiet ones, each pin's GMV is divided by its expected normal baseline (`observed_hours × baseline_orders × avg_order_value`) before comparing Treatment vs. Control.\n"
+            "3. **Incremental GMV & iROAS:** `Incremental GMV = Treatment GMV − (Expected Treatment Baseline × Control Performance Ratio)`. `iROAS = Incremental GMV ÷ Extra Ad Spend` (only the extra surge spend, not base spend).\n"
+            "4. **Welch's t-test (`p < 0.05`):** Runs across pin-level normalized means (not correlated hourly rows) to prove the sales lift is real and not random weather variance."
+        )

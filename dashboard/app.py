@@ -9,6 +9,7 @@ from dashboard.components.health_banner import render_health_banner
 from dashboard.views.geo_heatmap import render_geo_heatmap_view
 from dashboard.views.iroas_analytics import render_iroas_analytics_view
 from dashboard.views.rule_builder import render_rule_builder_view
+from dashboard.views.under_the_hood import render_under_the_hood_view
 from dashboard.views.webhook_audit import render_webhook_audit_view
 
 st.set_page_config(
@@ -33,6 +34,7 @@ def main() -> None:
     selected_view = st.sidebar.radio(
         "Command Center View",
         options=[
+            "0. Under the Hood (Live Walkthrough)",
             "1. Geo-Heatmap & SHAP",
             "2. Hysteresis Rules & Approvals",
             "3. Webhook Audit & Ad Sandbox",
@@ -41,6 +43,14 @@ def main() -> None:
     )
     auto_refresh = st.sidebar.checkbox("Live Auto-Refresh (15s)", value=False)
     st.sidebar.markdown("---")
+    st.sidebar.info(
+        "**How to read this app:**  \n"
+        "• **View 0:** End-to-end live pipeline story  \n"
+        "• **View 1:** Map, weather & AI SHAP reasons  \n"
+        "• **View 2:** Boost triggers & safety rules  \n"
+        "• **View 3:** Signed ad-platform updates  \n"
+        "• **View 4:** A/B profit proof (iROAS)"
+    )
     st.sidebar.caption(f"API Target: `{client.base_url}`")
 
     st.title("GeoSurge — Hyper-Local Demand & Ad-Trigger Command Center")
@@ -52,7 +62,13 @@ def main() -> None:
     _health_strip()
     st.divider()
 
-    if selected_view.startswith("1."):
+    if selected_view.startswith("0."):
+        @st.fragment(run_every=15 if auto_refresh else None)
+        def _walkthrough_fragment() -> None:
+            render_under_the_hood_view(client, city_id=city_id)
+
+        _walkthrough_fragment()
+    elif selected_view.startswith("1."):
         @st.fragment(run_every=15 if auto_refresh else None)
         def _heatmap_fragment() -> None:
             render_geo_heatmap_view(client, city_id=city_id)

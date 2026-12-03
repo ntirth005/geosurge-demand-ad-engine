@@ -2,30 +2,22 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
-
 import pandas as pd
 import streamlit as st
 
 from dashboard.api_client import ApiClientError, GeoSurgeApiClient
-
-IST_ZONE = ZoneInfo("Asia/Kolkata")
-
-
-def _to_ist_str(raw_ts: str) -> str:
-    try:
-        dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(IST_ZONE).strftime("%Y-%m-%d %H:%M:%S IST")
-    except Exception:
-        return raw_ts
+from dashboard.components.explainers import explain_webhook_event, to_ist_str
 
 
 def render_webhook_audit_view(client: GeoSurgeApiClient, *, city_id: str = "ALL") -> None:
     """Render View 3: filterable webhook/suppression audit trail, HMAC drawer & Ad Sandbox table."""
     st.subheader("Webhook Audit Trail & Ad Sandbox Inspector")
+    with st.expander("Under the Hood: Why GeoSurge Logs Every Webhook & Suppression", expanded=False):
+        st.markdown(
+            "- **Signed Outbound Webhooks (`DELIVERED`):** When a `TREATMENT` pin triggers or resets a boost, GeoSurge signs the exact JSON bytes with **HMAC-SHA256 (`X-GeoSurge-Signature`)** so Meta/Google know the request wasn't forged, and attaches an **`Idempotency-Key`** so network retries never double-charge your budget.\n"
+            "- **Intentional Suppressions (`SUPPRESSED`):** Even when an ad is *blocked* (`SUPPRESSED_CONTROL`, `SUPPRESSED_SUPPLY_CONSTRAINED`, `SUPPRESSED_BUDGET_CAP`), GeoSurge writes an audit record so you can verify why no money was spent.\n"
+            "- **Ad Sandbox:** A local Meta v27.0 / Google Ads v26 mock receiver storing live campaign budgets (`base_budget_inr` vs `current_budget_inr`) and verifying signatures."
+        )
 
     f1, f2, f3 = st.columns(3)
     action_filter = f1.selectbox(
@@ -59,6 +51,18 @@ def render_webhook_audit_view(client: GeoSurgeApiClient, *, city_id: str = "ALL"
         audit_data = {"total": 0, "items": []}
 
     items = audit_data.get("items", [])
+    delivered_cnt = sum(1 for i in items if i.get("delivery_status") == "DELIVERED")
+    ctrl_cnt = sum(1 for i in items if i.get("action") == "SUPPRESSED_CONTROL")
+    other_supp_cnt = sum(
+        1
+        for i in items
+        if i.get("delivery_status") == "SUPPRESSED" and i.get("action") != "SUPPRESSED_CONTROL"
+    )
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Total Matching Events", audit_data.get("total", 0))
+    m2.metric("Delivered Webhooks (Shown)", delivered_cnt)
+    m3.metric("Control Blocks (Guardrail #8)", ctrl_cnt)
+    m4.metric("Supply / Cap / Shadow Blocks", other_supp_cnt)
     st.caption(f"Showing {len(items)} of {audit_data.get('total', 0)} audit events.")
 
     if items:
@@ -68,7 +72,7 @@ def render_webhook_audit_view(client: GeoSurgeApiClient, *, city_id: str = "ALL"
             spillover = resp_body.get("recommended_spillover_pins", [])
             table_rows.append(
                 {
-                    "created_ist": _to_ist_str(str(item["created_at_utc"])),
+                    "created_ist": to_ist_str(item["created_at_utc"]),
                     "city_id": item["city_id"],
                     "pin_code": item["pin_code"],
                     "cohort": item["cohort"],
@@ -86,19 +90,20 @@ def render_webhook_audit_view(client: GeoSurgeApiClient, *, city_id: str = "ALL"
             )
         st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
 
-        st.markdown("### Inspect Payload & HMAC Signature")
+        st.markdown("### Inspect Payload, Plain-English Reason & HMAC Signature")
         for idx, item in enumerate(items[:15]):
             sig = item.get("hmac_signature")
             badge = "✅ HMAC Signed" if sig else "ℹ️ Internal / Suppressed"
             label = (
-                f"{_to_ist_str(str(item['created_at_utc']))} · {item['pin_code']} "
+                f"{to_ist_str(item['created_at_utc'])} · {item['pin_code']} "
                 f"({item['platform']}) · {item['action']} [{item['delivery_status']}] · {badge}"
             )
             with st.expander(label, expanded=(idx == 0)):
+                st.info(explain_webhook_event(item))
                 st.markdown(
                     f"**Log ID:** `{item['log_id']}`  \n"
-                    f"**Idempotency-Key:** `{item['idempotency_key']}`  \n"
-                    f"**X-GeoSurge-Signature:** `{sig or 'N/A'}`"
+                    f"**Idempotency-Key (anti-duplicate ID):** `{item['idempotency_key']}`  \n"
+                    f"**X-GeoSurge-Signature (HMAC-SHA256):** `{sig or 'N/A (no outbound HTTP call sent)'}`"
                 )
                 c_req, c_resp = st.columns(2)
                 c_req.markdown("**Outbound Request Payload**")
@@ -131,6 +136,12 @@ def render_webhook_audit_view(client: GeoSurgeApiClient, *, city_id: str = "ALL"
         camp_df = pd.DataFrame(campaigns)
         camp_df["base_budget_inr"] = camp_df["base_budget_paise"] / 100.0
         camp_df["current_budget_inr"] = camp_df["current_budget_paise"] / 100.0
+        camp_df["budget_change_pct"] = ((camp_df["current_budget_inr"] - camp_df["base_budget_inr"]) / camp_df["base_budget_inr"].clip(lower=1.0)) * 100.0
+        boosted_cnt = int((camp_df["current_multiplier"] > 1.0).sum())
+        st.caption(
+            f"**{boosted_cnt}** of **{len(camp_df)}** ad sets across Meta & Google currently have an active surge multiplier (`> 1.0x`). "
+            "Control pins remain at `1.0x` (`budget_change_pct = 0%`)."
+        )
         st.dataframe(
             camp_df[
                 [
@@ -141,6 +152,7 @@ def render_webhook_audit_view(client: GeoSurgeApiClient, *, city_id: str = "ALL"
                     "sku_theme",
                     "base_budget_inr",
                     "current_budget_inr",
+                    "budget_change_pct",
                     "current_multiplier",
                     "last_signature_verified",
                     "updated_at_utc",

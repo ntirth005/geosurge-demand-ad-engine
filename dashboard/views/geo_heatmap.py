@@ -10,6 +10,11 @@ import pydeck as pdk
 import streamlit as st
 
 from dashboard.api_client import ApiClientError, GeoSurgeApiClient
+from dashboard.components.explainers import (
+    build_pin_under_the_hood_steps,
+    format_shap_feature_label,
+    to_ist_str,
+)
 
 CITY_CENTERS: dict[str, tuple[float, float, float]] = {
     "ALL": (20.9, 76.8, 4.3),
@@ -108,6 +113,10 @@ def render_geo_heatmap_view(client: GeoSurgeApiClient, *, city_id: str = "ALL") 
             },
         )
         st.pydeck_chart(deck, use_container_width=True)
+        st.caption(
+            "**Map Legend:** Fill color = Spike severity (🟢 `<50`, 🟠 `50–74`, 🔴 `≥75` surge). "
+            "Ring border = Cohort & Supply status (🔵 Treatment eligible for boosts, ⚫ Control strictly locked, 🔴 Store overloaded ≥85%)."
+        )
 
     with detail_col:
         pin_labels = {
@@ -116,6 +125,7 @@ def render_geo_heatmap_view(client: GeoSurgeApiClient, *, city_id: str = "ALL") 
         }
         selected_label = st.selectbox("Inspect Pin Code (SHAP Drivers)", options=list(pin_labels.keys()))
         selected = pin_labels[selected_label]
+        trace = build_pin_under_the_hood_steps(selected)
 
         st.markdown(
             f"**Cohort:** `{selected['cohort']}` · **Scoring Mode:** `{selected['scoring_mode']}`  \n"
@@ -127,23 +137,44 @@ def render_geo_heatmap_view(client: GeoSurgeApiClient, *, city_id: str = "ALL") 
             f"**Rider ETA:** `{selected['live_rider_eta_min']} min`"
         )
 
+        with st.container(border=True):
+            st.markdown(f"**Under the Hood for `{selected['pin_code']}` ({to_ist_str(selected.get('forecast_hour_utc'))})**")
+            st.markdown(f"1. **Weather & Events:** {trace['signals_summary']}")
+            st.markdown(f"2. **Counterfactual AI:** {trace['ml_summary']}")
+            st.markdown("3. **Guardrails & Decision:**")
+            for reason in trace["guardrail_reasons"]:
+                st.markdown(f"   - {reason}")
+            st.markdown(f"4. **Outcome:** {trace['decision_summary']}")
+
         drivers = selected.get("top_drivers") or []
         if drivers:
             drv_df = pd.DataFrame(drivers)
             if "shap_impact" in drv_df.columns and "feature" in drv_df.columns:
+                drv_df["readable_feature"] = drv_df["feature"].apply(lambda f: format_shap_feature_label(str(f)))
                 fig = px.bar(
                     drv_df.sort_values("shap_impact"),
                     x="shap_impact",
-                    y="feature",
+                    y="readable_feature",
                     orientation="h",
-                    title=f"SHAP Feature Attribution ({selected['primary_driver_category']})",
+                    title=f"SHAP Feature Attribution — Extra Orders Above Normal ({selected['primary_driver_category']})",
                     color="shap_impact",
                     color_continuous_scale="RdBu_r",
                 )
-                fig.update_layout(height=300, margin=dict(l=10, r=10, t=40, b=10))
+                fig.update_layout(height=300, margin=dict(l=10, r=10, t=40, b=10), yaxis_title="")
                 st.plotly_chart(fig, use_container_width=True)
+                st.caption(
+                    "Each bar shows how many extra (or fewer) orders/hr the ML model attributed specifically to that weather/event driver compared to a calm baseline day."
+                )
         else:
             st.info("No per-feature SHAP drivers available for this pin yet.")
+
+    with st.expander("How to Read the 30-Pin Table Columns"):
+        st.markdown(
+            "- **cohort:** `TREATMENT` pins can boost ads; `CONTROL` pins never boost so we can measure true ad impact.\n"
+            "- **spike_score (0–100):** How much higher predicted demand is vs. a weather-neutral counterfactual baseline.\n"
+            "- **recommended_multiplier vs active_multiplier:** What ML recommends vs. what the rule engine actually applied (may be capped by rules, `CONTROL` lock, or `COOLDOWN`).\n"
+            "- **hot_orders_15m / live_capacity_utilization_pct:** Real-time order load and dark-store capacity check (blocks ads if `>= 85%` or ETA `> 35m`)."
+        )
 
     st.dataframe(
         df[

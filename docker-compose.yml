@@ -535,6 +535,7 @@ volumes:
   postgres_data:
   clickhouse_data:
   models_data:
+  spark_checkpoints:
 
 networks:
   geosurge-net:
