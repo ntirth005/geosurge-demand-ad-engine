@@ -236,6 +236,7 @@ services:
       - geosurge-net
 
   spark-runner:
+    image: geosurge-spark-runner:latest
     build:
       context: .
       dockerfile: lakehouse/Dockerfile
@@ -281,12 +282,258 @@ services:
     networks:
       - geosurge-net
 
+  # ============================================================================
+  # ML-BATCH PROFILE (Apache Airflow 3.4.0 — apiserver, scheduler, dag-processor)
+  # ============================================================================
+  airflow-init:
+    image: geosurge-airflow:3.4.0
+    build:
+      context: .
+      dockerfile: dags/Dockerfile
+    container_name: geosurge-airflow-init
+    profiles: ["ml-batch", "full"]
+    restart: "no"
+    mem_limit: 512m
+    cpus: "0.5"
+    logging: *default-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment: &airflow-common-env
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-geosurge}:${POSTGRES_PASSWORD:-geosurge_dev}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/airflow_meta
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
+      AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+      AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-geosurge-dev-airflow-jwt-secret-key-0123456789abcdef0123456789abcdef-change-me}
+      ICEBERG_REST_URI: ${ICEBERG_REST_URI:-http://iceberg-rest:8181}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://seaweedfs-s3:8333}
+      S3_BUCKET: ${S3_BUCKET:-geosurge-warehouse}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-geosurge_admin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-geosurge_secret_key}
+      CLICKHOUSE_HOST: ${CLICKHOUSE_HOST:-clickhouse}
+      CLICKHOUSE_PORT: ${CLICKHOUSE_PORT:-8123}
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-geosurge_olap}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-geosurge}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-geosurge_dev}
+      ENGINE_URL: ${ENGINE_URL:-http://engine:8000}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-dev-internal-token-change-me}
+      SPARK_RUNNER_IMAGE: ${SPARK_RUNNER_IMAGE:-geosurge-spark-runner:latest}
+      DOCKER_NETWORK: ${DOCKER_NETWORK:-geosurge-net}
+    command: ["db", "migrate"]
+    networks:
+      - geosurge-net
+
+  airflow-apiserver:
+    image: geosurge-airflow:3.4.0
+    build:
+      context: .
+      dockerfile: dags/Dockerfile
+    container_name: geosurge-airflow-apiserver
+    profiles: ["ml-batch", "full"]
+    restart: unless-stopped
+    mem_limit: 1024m
+    cpus: "0.75"
+    logging: *default-logging
+    ports:
+      - "${AIRFLOW_HOST_PORT:-8080}:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    environment: *airflow-common-env
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - models_data:/app/models
+    command: ["api-server"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v2/monitor/health', timeout=5)\" || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    networks:
+      - geosurge-net
+
+  airflow-scheduler:
+    image: geosurge-airflow:3.4.0
+    build:
+      context: .
+      dockerfile: dags/Dockerfile
+    container_name: geosurge-airflow-scheduler
+    profiles: ["ml-batch", "full"]
+    restart: unless-stopped
+    user: "0:0"
+    mem_limit: 1280m
+    cpus: "0.75"
+    logging: *default-logging
+    depends_on:
+      airflow-apiserver:
+        condition: service_healthy
+    environment: *airflow-common-env
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - models_data:/app/models
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: ["scheduler"]
+    networks:
+      - geosurge-net
+
+  airflow-dag-processor:
+    image: geosurge-airflow:3.4.0
+    build:
+      context: .
+      dockerfile: dags/Dockerfile
+    container_name: geosurge-airflow-dag-processor
+    profiles: ["ml-batch", "full"]
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: "0.5"
+    logging: *default-logging
+    depends_on:
+      airflow-apiserver:
+        condition: service_healthy
+    environment: *airflow-common-env
+    volumes:
+      - ./dags:/opt/airflow/dags
+    command: ["dag-processor"]
+    networks:
+      - geosurge-net
+
+  # ============================================================================
+  # SERVING PROFILE (FastAPI Engine + Ad Sandbox)
+  # ============================================================================
+  engine:
+    build:
+      context: .
+      dockerfile: engine/Dockerfile
+    container_name: geosurge-engine
+    profiles: ["serving", "full"]
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: "0.5"
+    logging: *default-logging
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ad-sandbox:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-full}
+      ANALYTICS_BACKEND: ${ANALYTICS_BACKEND:-clickhouse}
+      WEBHOOK_TARGET_MODE: ${WEBHOOK_TARGET_MODE:-sandbox}
+      CLOUD_LITE_EMBED_SANDBOX: ${CLOUD_LITE_EMBED_SANDBOX:-false}
+      READONLY_DEMO_MODE: ${READONLY_DEMO_MODE:-false}
+      API_WRITE_KEY: ${API_WRITE_KEY:-dev-write-key-change-me}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-dev-internal-token-change-me}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-hmac-secret-change-me}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:8501,http://localhost:3000}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_DB: ${POSTGRES_DB:-geosurge_oltp}
+      POSTGRES_USER: ${POSTGRES_USER:-geosurge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-geosurge_dev}
+      CLICKHOUSE_HOST: ${CLICKHOUSE_HOST:-clickhouse}
+      CLICKHOUSE_PORT: ${CLICKHOUSE_PORT:-8123}
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-geosurge_olap}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-geosurge}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-geosurge_dev}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      ICEBERG_REST_URI: ${ICEBERG_REST_URI:-http://iceberg-rest:8181}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://seaweedfs-s3:8333}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-geosurge-warehouse}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-geosurge_admin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-geosurge_secret_key}
+      AD_SANDBOX_URL: ${AD_SANDBOX_URL:-http://ad-sandbox:8001}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      APPROVAL_WEBHOOK_URL: ${APPROVAL_WEBHOOK_URL:-}
+      SLACK_SIGNING_SECRET: ${SLACK_SIGNING_SECRET:-}
+      SHOPIFY_WEBHOOK_SECRET: ${SHOPIFY_WEBHOOK_SECRET:-}
+      PETPOOJA_WEBHOOK_SECRET: ${PETPOOJA_WEBHOOK_SECRET:-}
+      URBANPIPER_WEBHOOK_SECRET: ${URBANPIPER_WEBHOOK_SECRET:-}
+      SUPPLY_TELEMETRY_TTL_MINUTES: ${SUPPLY_TELEMETRY_TTL_MINUTES:-45}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=5)\" || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - geosurge-net
+
+  ad-sandbox:
+    build:
+      context: .
+      dockerfile: ad_sandbox/Dockerfile
+    container_name: geosurge-ad-sandbox
+    profiles: ["serving", "full"]
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: "0.25"
+    logging: *default-logging
+    ports:
+      - "8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-hmac-secret-change-me}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_DB: ${POSTGRES_DB:-geosurge_oltp}
+      POSTGRES_USER: ${POSTGRES_USER:-geosurge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-geosurge_dev}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/sandbox/health', timeout=5)\" || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - geosurge-net
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    container_name: geosurge-dashboard
+    profiles: ["serving", "full"]
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: "0.5"
+    logging: *default-logging
+    ports:
+      - "8501:8501"
+    depends_on:
+      engine:
+        condition: service_healthy
+    environment:
+      API_BASE_URL: ${API_BASE_URL:-http://engine:8000}
+      API_WRITE_KEY: ${API_WRITE_KEY:-dev-write-key-change-me}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=5)\" || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - geosurge-net
+
 volumes:
   kafka_data:
   seaweedfs_data:
   postgres_data:
   clickhouse_data:
+  models_data:
 
 networks:
   geosurge-net:
+    name: geosurge-net
     driver: bridge
