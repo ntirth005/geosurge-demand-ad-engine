@@ -450,14 +450,20 @@ def build_inference_features_from_frames(
                 else silver_wx_lookup.get((pin_code, hour_utc)) or fc_lookup.get((pin_code, hour_utc))
             )
             if src is not None:
+                def _finite_or(val: Any, fallback: float) -> float:
+                    if val is None or pd.isna(val):
+                        return fallback
+                    fval = float(val)
+                    return fallback if np.isnan(fval) else fval
+
                 last_seen = {
-                    "temp_c": float(src.get("temp_c", last_seen["temp_c"])),
-                    "apparent_temp_c": float(src.get("apparent_temp_c", last_seen["apparent_temp_c"])),
-                    "precip_mm": float(src.get("precip_mm", 0.0)),
-                    "humidity_pct": float(src.get("humidity_pct", last_seen["humidity_pct"])),
-                    "wind_kmh": float(src.get("wind_kmh", last_seen["wind_kmh"])),
-                    "pm25_ugm3": float(src.get("pm25_ugm3", last_seen["pm25_ugm3"])),
-                    "us_aqi": float(src.get("us_aqi", last_seen["us_aqi"])),
+                    "temp_c": _finite_or(src.get("temp_c"), last_seen["temp_c"]),
+                    "apparent_temp_c": _finite_or(src.get("apparent_temp_c"), last_seen["apparent_temp_c"]),
+                    "precip_mm": _finite_or(src.get("precip_mm"), 0.0),
+                    "humidity_pct": _finite_or(src.get("humidity_pct"), last_seen["humidity_pct"]),
+                    "wind_kmh": _finite_or(src.get("wind_kmh"), last_seen["wind_kmh"]),
+                    "pm25_ugm3": _finite_or(src.get("pm25_ugm3"), last_seen["pm25_ugm3"]),
+                    "us_aqi": _finite_or(src.get("us_aqi"), last_seen["us_aqi"]),
                 }
             timeline_records.append(
                 {
