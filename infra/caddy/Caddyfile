@@ -1,0 +1,14 @@
+{$GEOSURGE_DOMAIN:localhost} {
+    encode gzip zstd
+
+    # Explicitly deny external access to internal triggers and Prometheus metrics
+    @blocked path /internal/* /metrics
+    respond @blocked 403
+
+    # Reverse-proxy FastAPI REST endpoints and OpenAPI docs
+    @api path /api/* /docs /openapi.json /redoc
+    reverse_proxy @api engine:8000
+
+    # Reverse-proxy Streamlit 1.67 Command Center (including WebSocket /_stcore/stream)
+    reverse_proxy dashboard:8501
+}

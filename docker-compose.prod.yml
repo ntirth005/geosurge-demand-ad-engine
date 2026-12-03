@@ -1,0 +1,74 @@
+# ==============================================================================
+# GeoSurge Production Override (Path A Single-VM + Caddy Auto-HTTPS)
+# Run: docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile core --profile streaming --profile serving up -d
+# ==============================================================================
+
+services:
+  kafka:
+    ports: !override
+      - "127.0.0.1:29092:29092"
+
+  seaweedfs-s3:
+    ports: !override
+      - "127.0.0.1:8333:8333"
+
+  postgres:
+    ports: !override
+      - "127.0.0.1:5432:5432"
+
+  iceberg-rest:
+    ports: !override
+      - "127.0.0.1:8181:8181"
+
+  clickhouse:
+    ports: !override
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
+
+  spark-runner:
+    ports: !override
+      - "127.0.0.1:4040:4040"
+
+  engine:
+    ports: !override
+      - "127.0.0.1:8000:8000"
+    environment:
+      APP_ENV: production
+
+  ad-sandbox:
+    ports: !override
+      - "127.0.0.1:8001:8001"
+    environment:
+      APP_ENV: production
+
+  dashboard:
+    ports: !override
+      - "127.0.0.1:8501:8501"
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: geosurge-caddy
+    profiles: ["serving", "full"]
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: "0.25"
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      engine:
+        condition: service_healthy
+      dashboard:
+        condition: service_healthy
+    environment:
+      GEOSURGE_DOMAIN: ${GEOSURGE_DOMAIN:-localhost}
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - geosurge-net
+
+volumes:
+  caddy_data:
+  caddy_config:
