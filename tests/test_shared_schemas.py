@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from pydantic import ValidationError
@@ -68,12 +68,12 @@ def test_events_calendar_validates_against_local_event_schema() -> None:
     for row in raw_events:
         payload = {"event_ts_utc": row["starts_at_utc"], **row}
         event = LocalEvent.model_validate(payload)
-        assert event.starts_at_utc.tzinfo == timezone.utc
+        assert event.starts_at_utc.tzinfo == UTC
         assert event.ends_at_utc > event.starts_at_utc
 
 
 def test_pydantic_event_contracts_and_rejections() -> None:
-    now_utc = datetime(2026, 11, 25, 14, 0, tzinfo=timezone.utc)
+    now_utc = datetime(2026, 11, 25, 14, 0, tzinfo=UTC)
 
     weather = WeatherEvent(
         event_ts_utc=now_utc,
@@ -90,7 +90,7 @@ def test_pydantic_event_contracts_and_rejections() -> None:
         us_aqi=117,
         is_forecast=False,
     )
-    assert weather.event_ts_utc.tzinfo == timezone.utc
+    assert weather.event_ts_utc.tzinfo == UTC
 
     # Negative precipitation must fail validation
     with pytest.raises(ValidationError):
@@ -138,7 +138,7 @@ def test_pydantic_event_contracts_and_rejections() -> None:
             event_name="MI vs CSK",
             intensity_score=0.85,
             starts_at_utc=now_utc,
-            ends_at_utc=datetime(2026, 11, 25, 17, 30, tzinfo=timezone.utc),
+            ends_at_utc=datetime(2026, 11, 25, 17, 30, tzinfo=UTC),
             is_city_wide=True,
         )
 
@@ -166,12 +166,12 @@ def test_pydantic_event_contracts_and_rejections() -> None:
         error_message="precip_mm must be >= 0",
         raw_payload='{"precip_mm": -1}',
     )
-    assert dlq.failed_at_utc.tzinfo == timezone.utc
+    assert dlq.failed_at_utc.tzinfo == UTC
 
 
 def test_causal_demand_physics_and_cold_start_prior() -> None:
     # 14:30 UTC == 20:00 IST (dinner peak)
-    dinner_utc = datetime(2026, 11, 25, 14, 30, tzinfo=timezone.utc)
+    dinner_utc = datetime(2026, 11, 25, 14, 30, tzinfo=UTC)
     baseline = compute_expected_orders(190.0, dinner_utc)
     storm = compute_expected_orders(190.0, dinner_utc, precip_mm=20.0)
     assert storm > baseline * 1.50
@@ -239,7 +239,7 @@ def test_pos_adapters_shopify_petpooja_urbanpiper_and_native() -> None:
     assert petpooja_event.city_id.value == "BLR"
     assert petpooja_event.cohort.value == "CONTROL"
     assert petpooja_event.sku_category.value == "COLD_DRINKS_ICE_CREAM"
-    assert petpooja_event.event_ts_utc.tzinfo == timezone.utc
+    assert petpooja_event.event_ts_utc.tzinfo == UTC
 
     urbanpiper_event = normalize_pos_payload(
         "urbanpiper",

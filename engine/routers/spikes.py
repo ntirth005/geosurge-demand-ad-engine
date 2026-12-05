@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -45,7 +45,7 @@ async def _load_joined_pin_views(
         for s in (await session.execute(select(PinCodeState))).scalars().all()
     }
     scores_by_pin = {str(r["pin_code"]): r for r in score_rows}
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
 
     # Guarantee all 30 (or city-filtered) pins appear even before first ML scoring run
     target_city = city_id.upper() if city_id and city_id.upper() != "ALL" else None
@@ -135,6 +135,6 @@ async def get_geo_heatmap(
         session, settings, city_id=city_id, horizon_offset_h=horizon_offset_h
     )
     return {
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_at_utc": datetime.now(UTC).isoformat(),
         "pins": pins,
     }

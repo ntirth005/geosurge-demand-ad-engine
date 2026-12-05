@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -43,7 +43,7 @@ def to_ist_str(raw_ts: Any) -> str:
     try:
         dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt.astimezone(IST_ZONE).strftime("%Y-%m-%d %H:%M:%S IST")
     except Exception:
         return str(raw_ts)

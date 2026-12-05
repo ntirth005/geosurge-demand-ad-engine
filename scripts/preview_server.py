@@ -18,7 +18,7 @@ import os
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,7 +31,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.preview_ui import INDEX_HTML  # noqa: E402
-from shared import load_pincodes_by_code, load_pincodes_raw as load_pincodes  # noqa: E402
+from shared import load_pincodes_by_code  # noqa: E402
+from shared import load_pincodes_raw as load_pincodes  # noqa: E402
 from shared.product_assortment import (  # noqa: E402
     PRODUCT_CATALOG,
     SKU_CATEGORIES,
@@ -101,7 +102,7 @@ def _evaluate_pin(
     if not meta:
         raise KeyError(f"Unknown pin_code: {pin_code}")
     city_id = str(meta["city_id"])
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     weather = _get_weather_for_pin(pin_code, city_id)
     live_wms = _get_live_wms(pin_code)
     live_click = _get_live_clickstream(pin_code)
@@ -223,7 +224,7 @@ class GeoSurgePreviewHandler(BaseHTTPRequestHandler):
                         "categories": len(SKU_CATEGORIES),
                         "subgroups": len(SKU_SUBGROUPS),
                         "data_sources": len(ALL_DATA_SOURCES),
-                        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                        "timestamp_utc": datetime.now(UTC).isoformat(),
                     }
                 )
                 return
@@ -339,7 +340,7 @@ class GeoSurgePreviewHandler(BaseHTTPRequestHandler):
 
                 oos_cat = body.get("force_oos_category")
                 if oos_cat:
-                    now_utc = datetime.now(timezone.utc)
+                    now_utc = datetime.now(UTC)
                     meta = load_pincodes_by_code()[pin_code]
                     base_wms = _get_live_wms(pin_code) or generate_synthetic_wms_inventory(
                         pin_code, str(meta["city_id"]), now_utc

@@ -7,7 +7,7 @@ import hashlib
 import hmac
 import json
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -18,26 +18,19 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from ad_sandbox.main import create_sandbox_app
 from engine.config import EngineSettings
 from engine.db.analytics_repo import AnalyticsRepository
 from engine.db.models import (
     AdRule,
     DailySpendLedger,
-    GeoHoldoutAssignment,
     OlapGoldDemandScore,
-    OlapHourlyActual,
-    OlapHourlyAdSpend,
     PendingBoostApproval,
     PinCodeState,
     SandboxAdCampaign,
     WebhookAuditLog,
 )
 from engine.db.postgres import (
-    dispose_postgres_engine,
-    ensure_reference_seed,
     get_session_factory,
-    init_postgres_engine,
 )
 from engine.main import create_app
 from engine.security import sign_payload_sha256
@@ -75,7 +68,7 @@ async def _seed_scores(
     *,
     now_utc: datetime | None = None,
 ) -> None:
-    now = now_utc or datetime.now(timezone.utc)
+    now = now_utc or datetime.now(UTC)
     hour_floor = now.replace(minute=0, second=0, microsecond=0)
     factory = get_session_factory()
     async with factory() as session:
@@ -222,7 +215,7 @@ def test_api_contracts_ingest_rules_heatmap_and_analytics(tmp_path: Path) -> Non
         shopify_payload = json.dumps(
             {
                 "id": 99001,
-                "created_at": datetime.now(timezone.utc).isoformat(),
+                "created_at": datetime.now(UTC).isoformat(),
                 "total_price": "540.00",
                 "shipping_address": {"zip": "400053"},
                 "line_items": [{"title": "Masala Chai", "quantity": 2}],
@@ -284,7 +277,7 @@ async def test_hysteresis_holdout_supply_autonomy_and_sandbox(tmp_path: Path) ->
 
     with TestClient(app):
         factory = get_session_factory()
-        base_now = datetime.now(timezone.utc).replace(minute=10, second=0, microsecond=0)
+        base_now = datetime.now(UTC).replace(minute=10, second=0, microsecond=0)
 
         # ------------------------------------------------------------------
         # 1. Verify 0.00% Control-Group Leakage across ALL 15 Control pins

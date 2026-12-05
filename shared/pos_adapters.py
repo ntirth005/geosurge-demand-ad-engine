@@ -7,7 +7,7 @@ attaching GeoSurge's master `city_id` and `cohort` from `shared/pincodes.json`.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -46,11 +46,11 @@ def _clean_pin_code(raw_pin: Any) -> str:
 
 def _parse_timestamp_utc(raw_ts: Any) -> datetime:
     if raw_ts is None or raw_ts == "":
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
     if isinstance(raw_ts, (int, float)):
         # Handle milliseconds vs seconds epoch
         epoch_sec = float(raw_ts) / 1000.0 if float(raw_ts) > 1e11 else float(raw_ts)
-        return datetime.fromtimestamp(epoch_sec, tz=timezone.utc)
+        return datetime.fromtimestamp(epoch_sec, tz=UTC)
     text = str(raw_ts).strip()
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
@@ -59,8 +59,8 @@ def _parse_timestamp_utc(raw_ts: Any) -> datetime:
     except ValueError as exc:
         raise POSAdapterError(f"Unparseable order timestamp: {raw_ts!r}") from exc
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def infer_sku_category(item_titles: list[str], explicit_category: str | None = None) -> str:

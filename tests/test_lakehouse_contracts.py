@@ -17,7 +17,7 @@ import os
 import re
 import socket
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -159,7 +159,7 @@ def test_iceberg_ddl_silver_and_gold_columns() -> None:
 
 
 def test_utc_timestamp_enforcement_across_lakehouse_writers() -> None:
-    sample_epoch = int(datetime(2026, 12, 1, 19, 0, 0, tzinfo=timezone.utc).timestamp())
+    sample_epoch = int(datetime(2026, 12, 1, 19, 0, 0, tzinfo=UTC).timestamp())
     hot_payload, max_ep = rows_to_clickhouse_payload(
         [
             {
@@ -175,7 +175,7 @@ def test_utc_timestamp_enforcement_across_lakehouse_writers() -> None:
         ]
     )
     assert len(hot_payload) == 1
-    assert hot_payload[0][3] == datetime.fromtimestamp(sample_epoch, tz=timezone.utc)
+    assert hot_payload[0][3] == datetime.fromtimestamp(sample_epoch, tz=UTC)
     assert hot_payload[0][3].utcoffset() == timedelta(0)
     assert hot_payload[0][7].utcoffset() == timedelta(0)
     assert max_ep == float(sample_epoch + 15.0)
@@ -194,7 +194,7 @@ def test_utc_timestamp_enforcement_across_lakehouse_writers() -> None:
         ]
     )
     assert len(actuals_payload) == 1
-    assert actuals_payload[0][3] == datetime.fromtimestamp(sample_epoch, tz=timezone.utc)
+    assert actuals_payload[0][3] == datetime.fromtimestamp(sample_epoch, tz=UTC)
     assert actuals_payload[0][3].utcoffset() == timedelta(0)
     assert actuals_payload[0][5] == 4800.1235
     assert actuals_payload[0][7].utcoffset() == timedelta(0)
@@ -203,14 +203,14 @@ def test_utc_timestamp_enforcement_across_lakehouse_writers() -> None:
     ist_tz = timezone(timedelta(hours=5, minutes=30))
     ist_end = datetime(2026, 12, 2, 0, 42, 15, tzinfo=ist_tz)  # == 2026-12-01T19:12:15Z
     win_start, win_end = build_hour_window(lookback_hours=6, end_hour_utc=ist_end)
-    assert win_end == datetime(2026, 12, 1, 19, 0, 0, tzinfo=timezone.utc)
-    assert win_start == datetime(2026, 12, 1, 14, 0, 0, tzinfo=timezone.utc)
+    assert win_end == datetime(2026, 12, 1, 19, 0, 0, tzinfo=UTC)
+    assert win_start == datetime(2026, 12, 1, 14, 0, 0, tzinfo=UTC)
 
 
 def test_benchmark_seed_rows_align_with_gold_demand_scores_contract() -> None:
     pincodes = load_pincodes_raw()
     assert len(pincodes) == 30
-    seed_rows = build_seed_rows(base_hour_utc=datetime(2026, 12, 1, 19, 0, 0, tzinfo=timezone.utc), hours=24)
+    seed_rows = build_seed_rows(base_hour_utc=datetime(2026, 12, 1, 19, 0, 0, tzinfo=UTC), hours=24)
     assert len(seed_rows) == 720
     cohorts = {row[1]: row[5] for row in seed_rows}
     assert sum(1 for c in cohorts.values() if c == "TREATMENT") == 15

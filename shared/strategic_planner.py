@@ -23,14 +23,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from shared import load_pincodes_by_code
 from shared.product_assortment import (
     CATALOG_BY_SKU,
     DATA_SOURCE_AVAILABILITY,
@@ -194,8 +192,8 @@ _DEFAULT_CHANNEL_MIX: list[tuple[str, float, str]] = [
 
 
 def _rng(namespace: str, pin_code: str, dt_utc: datetime) -> random.Random:
-    day_key = dt_utc.astimezone(timezone.utc).strftime("%Y%m%d")
-    digest = hashlib.sha256(f"{namespace}:{pin_code}:{day_key}".encode("utf-8")).hexdigest()
+    day_key = dt_utc.astimezone(UTC).strftime("%Y%m%d")
+    digest = hashlib.sha256(f"{namespace}:{pin_code}:{day_key}".encode()).hexdigest()
     return random.Random(int(digest[:16], 16))
 
 
@@ -812,7 +810,7 @@ def build_strategic_plan_for_pin(
     daily_base_budget_inr: float = 5000.0,
 ) -> dict[str, Any]:
     """Assemble the complete Launch-Ready Ad Brief, 3-Horizon Roadmap & 5 strategic datasets."""
-    ref = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ref = (now_utc or datetime.now(UTC)).astimezone(UTC)
     pin_code = str(pin_eval["pin_code"])
     city_id = str(pin_eval["city_id"])
     zone_name = str(pin_eval.get("zone_name") or pin_code)

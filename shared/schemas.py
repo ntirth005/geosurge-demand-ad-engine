@@ -2,26 +2,26 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from enum import Enum
+from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-class CityId(str, Enum):
+class CityId(StrEnum):
     BLR = "BLR"
     BOM = "BOM"
     DEL = "DEL"
 
 
-class Cohort(str, Enum):
+class Cohort(StrEnum):
     TREATMENT = "TREATMENT"
     CONTROL = "CONTROL"
 
 
-class EventCategory(str, Enum):
+class EventCategory(StrEnum):
     CRICKET_MATCH = "CRICKET_MATCH"
     FESTIVAL = "FESTIVAL"
     CONCERT = "CONCERT"
@@ -29,7 +29,7 @@ class EventCategory(str, Enum):
     LOCAL_SURGE = "LOCAL_SURGE"
 
 
-class DriverCategory(str, Enum):
+class DriverCategory(StrEnum):
     RAIN = "RAIN"
     HEAT = "HEAT"
     AQI = "AQI"
@@ -37,7 +37,7 @@ class DriverCategory(str, Enum):
     NONE = "NONE"
 
 
-class SkuCategory(str, Enum):
+class SkuCategory(StrEnum):
     # Original 6 core categories
     HOT_FOOD_BEVERAGE = "HOT_FOOD_BEVERAGE"
     COLD_DRINKS_ICE_CREAM = "COLD_DRINKS_ICE_CREAM"
@@ -55,7 +55,7 @@ class SkuCategory(str, Enum):
     BREAKFAST_DAIRY_RTE = "BREAKFAST_DAIRY_RTE"
 
 
-class SkuSubgroup(str, Enum):
+class SkuSubgroup(StrEnum):
     # HOT_FOOD_BEVERAGE
     CHAI_COFFEE_PREMIX = "CHAI_COFFEE_PREMIX"
     HOT_SNACKS_READY_MEALS = "HOT_SNACKS_READY_MEALS"
@@ -110,13 +110,13 @@ class SkuSubgroup(str, Enum):
     COLD_BREW_PROTEIN_SHAKES = "COLD_BREW_PROTEIN_SHAKES"
 
 
-class AdPlatform(str, Enum):
+class AdPlatform(StrEnum):
     META = "META"
     GOOGLE = "GOOGLE"
     BOTH = "BOTH"
 
 
-class ExecutionMode(str, Enum):
+class ExecutionMode(StrEnum):
     SHADOW = "SHADOW"
     APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
     AUTONOMOUS = "AUTONOMOUS"
@@ -126,8 +126,8 @@ def _ensure_utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
     if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 class PinCodeConfig(BaseModel):
@@ -162,7 +162,7 @@ class WeatherEvent(BaseModel):
 
     event_id: str = Field(default_factory=lambda: str(uuid4()))
     event_ts_utc: datetime
-    ingested_at_utc: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    ingested_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
     pin_code: str = Field(..., pattern=r"^\d{6}$")
     city_id: CityId
     temp_c: float = Field(..., ge=-10.0, le=60.0)
@@ -250,7 +250,7 @@ class DLQEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     error_id: str = Field(default_factory=lambda: str(uuid4()))
-    failed_at_utc: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    failed_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
     source_topic: str = Field(..., min_length=3, max_length=80)
     producer_service: str = Field(..., min_length=2, max_length=64)
     error_type: str = Field(..., min_length=2, max_length=80)
@@ -317,7 +317,7 @@ class SportsMatchEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     match_id: str = Field(..., min_length=2, max_length=120)
-    event_ts_utc: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    event_ts_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
     sport: Literal["CRICKET", "FOOTBALL", "KABADDI", "BADMINTON", "OTHER"] = "CRICKET"
     league: str = Field(..., min_length=2, max_length=120)
     match_name: str = Field(..., min_length=2, max_length=180)
@@ -341,7 +341,7 @@ class RoadTrafficEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     event_id: str = Field(default_factory=lambda: str(uuid4()))
-    event_ts_utc: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    event_ts_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
     pin_code: str = Field(..., pattern=r"^\d{6}$")
     city_id: CityId
     current_speed_kmh: float = Field(..., ge=0.0, le=200.0)

@@ -27,7 +27,7 @@ import math
 import random
 from collections import Counter
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -573,8 +573,8 @@ SKU_SUBGROUPS: tuple[str, ...] = tuple(item.sku_subgroup for item in PRODUCT_CAT
 
 def _stable_rng(namespace: str, pin_code: str, dt_utc: datetime) -> random.Random:
     """Create a deterministic RNG seeded by namespace + pin + UTC hour bucket."""
-    hour_key = dt_utc.astimezone(timezone.utc).strftime("%Y%m%d%H")
-    digest = hashlib.sha256(f"{namespace}:{pin_code}:{hour_key}".encode("utf-8")).hexdigest()
+    hour_key = dt_utc.astimezone(UTC).strftime("%Y%m%d%H")
+    digest = hashlib.sha256(f"{namespace}:{pin_code}:{hour_key}".encode()).hexdigest()
     return random.Random(int(digest[:16], 16))
 
 
@@ -609,7 +609,7 @@ def _match_city_for_fixture(name: str, venue: str) -> tuple[str, str | None]:
 
 def parse_cricketdata_matches(payload: dict[str, Any], now_utc: datetime | None = None) -> list[dict[str, Any]]:
     """Parse CricketData.org `/v1/currentMatches` or `/v1/series_info` JSON into canonical records."""
-    ref = now_utc or datetime.now(timezone.utc)
+    ref = now_utc or datetime.now(UTC)
     raw_items = payload.get("data") or []
     if isinstance(raw_items, dict):
         raw_items = raw_items.get("matchList") or []
@@ -628,8 +628,8 @@ def parse_cricketdata_matches(payload: dict[str, Any], now_utc: datetime | None 
                 cleaned = f"{cleaned}T14:00:00+00:00"
             starts = datetime.fromisoformat(cleaned)
             if starts.tzinfo is None:
-                starts = starts.replace(tzinfo=timezone.utc)
-            starts = starts.astimezone(timezone.utc)
+                starts = starts.replace(tzinfo=UTC)
+            starts = starts.astimezone(UTC)
         except ValueError:
             starts = ref
         ends = starts + timedelta(hours=4)
@@ -663,7 +663,7 @@ def parse_cricketdata_matches(payload: dict[str, Any], now_utc: datetime | None 
 
 def parse_thesportsdb_events(payload: dict[str, Any], now_utc: datetime | None = None) -> list[dict[str, Any]]:
     """Parse TheSportsDB `/eventsday.php` JSON into canonical sports match records."""
-    ref = now_utc or datetime.now(timezone.utc)
+    ref = now_utc or datetime.now(UTC)
     raw_events = payload.get("events") or []
     matches: list[dict[str, Any]] = []
     for item in raw_events:
@@ -681,8 +681,8 @@ def parse_thesportsdb_events(payload: dict[str, Any], now_utc: datetime | None =
             cleaned = str(ts_raw).replace("Z", "+00:00")
             starts = datetime.fromisoformat(cleaned)
             if starts.tzinfo is None:
-                starts = starts.replace(tzinfo=timezone.utc)
-            starts = starts.astimezone(timezone.utc)
+                starts = starts.replace(tzinfo=UTC)
+            starts = starts.astimezone(UTC)
         except ValueError:
             starts = ref
         ends = starts + timedelta(hours=3)
@@ -718,7 +718,7 @@ def get_curated_sports_matches(
     now_utc: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Return realistic Indian IPL/Cricket & Football fixtures relative to current UTC day."""
-    ref = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ref = (now_utc or datetime.now(UTC)).astimezone(UTC)
     day_base = ref.replace(hour=0, minute=0, second=0, microsecond=0)
     fixtures = [
         {
@@ -777,7 +777,7 @@ def compute_sports_signal_for_pin(
     now_utc: datetime,
 ) -> dict[str, Any]:
     """Compute active/pre-match sports demand intensity for a pin code."""
-    ref = now_utc.astimezone(timezone.utc)
+    ref = now_utc.astimezone(UTC)
     active_matches: list[dict[str, Any]] = []
     peak_intensity = 0.0
 
@@ -785,8 +785,8 @@ def compute_sports_signal_for_pin(
         m_city = str(match.get("city_id", "ALL")).upper()
         if m_city not in ("ALL", city_id.upper()):
             continue
-        starts = datetime.fromisoformat(str(match["starts_at_utc"]).replace("Z", "+00:00")).astimezone(timezone.utc)
-        ends = datetime.fromisoformat(str(match["ends_at_utc"]).replace("Z", "+00:00")).astimezone(timezone.utc)
+        starts = datetime.fromisoformat(str(match["starts_at_utc"]).replace("Z", "+00:00")).astimezone(UTC)
+        ends = datetime.fromisoformat(str(match["ends_at_utc"]).replace("Z", "+00:00")).astimezone(UTC)
         pre_window_start = starts - timedelta(hours=2)
         if pre_window_start <= ref <= ends:
             phase = "LIVE" if starts <= ref <= ends else "PRE_MATCH_STOCKUP"
@@ -825,7 +825,7 @@ def parse_tomtom_flow_response(
     now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Parse TomTom Traffic Flow Segment Data v4 JSON into canonical congestion telemetry."""
-    ref = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ref = (now_utc or datetime.now(UTC)).astimezone(UTC)
     seg = payload.get("flowSegmentData") or {}
     current_speed = max(1.0, float(seg.get("currentSpeed", 25.0)))
     free_flow_speed = max(current_speed, float(seg.get("freeFlowSpeed", 40.0)))
@@ -863,7 +863,7 @@ def parse_here_flow_response(
     now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Parse HERE Traffic Flow API v7 JSON into canonical congestion telemetry."""
-    ref = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ref = (now_utc or datetime.now(UTC)).astimezone(UTC)
     results = payload.get("results") or []
     jam_factors: list[float] = []
     speeds: list[float] = []
@@ -935,7 +935,7 @@ def estimate_synthetic_road_traffic(
     return {
         "pin_code": pin_code,
         "city_id": city_id,
-        "event_ts_utc": now_utc.astimezone(timezone.utc).isoformat(),
+        "event_ts_utc": now_utc.astimezone(UTC).isoformat(),
         "current_speed_kmh": round(current_speed, 1),
         "free_flow_speed_kmh": round(free_flow_kmh, 1),
         "congestion_index": round(congestion, 3),
@@ -1025,7 +1025,7 @@ def generate_synthetic_wms_inventory(
                 "margin_pct": sku.margin_pct,
                 "mrp_inr": sku.mrp_inr,
                 "stock_status": stock_status,
-                "updated_at_utc": now_utc.astimezone(timezone.utc).isoformat(),
+                "updated_at_utc": now_utc.astimezone(UTC).isoformat(),
                 "data_source": data_source,
             }
         )
@@ -1234,7 +1234,7 @@ def generate_synthetic_clickstream_signals(
             "pin_code": pin_code,
             "city_id": city_id,
             "window_minutes": int(override.get("window_minutes", 15)),
-            "event_ts_utc": str(override.get("event_ts_utc") or now_utc.astimezone(timezone.utc).isoformat()),
+            "event_ts_utc": str(override.get("event_ts_utc") or now_utc.astimezone(UTC).isoformat()),
             "category_search_lift": dict(override.get("category_search_lift") or {}),
             "category_atc_rate": dict(override.get("category_atc_rate") or {}),
             "trending_queries": list(override.get("trending_queries") or []),
@@ -1313,7 +1313,7 @@ def generate_synthetic_clickstream_signals(
         "pin_code": pin_code,
         "city_id": city_id,
         "window_minutes": 15,
-        "event_ts_utc": now_utc.astimezone(timezone.utc).isoformat(),
+        "event_ts_utc": now_utc.astimezone(UTC).isoformat(),
         "category_search_lift": lift_by_cat,
         "category_atc_rate": atc_by_cat,
         "trending_queries": trending_queries,
@@ -1535,7 +1535,7 @@ def score_product_ranges_for_pin(
     nearby_signal: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Fuse all 7 real + synthetic signals to rank all 13 product ranges & 39 subcategories."""
-    ref = now_utc.astimezone(timezone.utc)
+    ref = now_utc.astimezone(UTC)
     ist_hour = ref.astimezone(IST).hour
     is_morning = 6 <= ist_hour <= 10
 

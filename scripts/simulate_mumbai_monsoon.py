@@ -6,7 +6,7 @@ import argparse
 import json
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -83,6 +83,7 @@ def _publish_kafka_storm_weather(
 ) -> int:
     try:
         from confluent_kafka import Producer
+
         from shared.schemas import WeatherEvent
 
         producer = Producer({"bootstrap.servers": bootstrap_servers})
@@ -153,7 +154,6 @@ def _write_clickhouse_storm_scores_and_cohort(
             hour_floor = now_utc.replace(minute=0, second=0, microsecond=0)
             for h_back in range(1, 25):
                 h_dt = hour_floor - timedelta(hours=h_back)
-                ist_dt = h_dt.astimezone(IST_ZONE)
                 for idx, p in enumerate(bom_pins):
                     is_treat = p["cohort"] == "TREATMENT"
                     factors = compute_demand_factors(
@@ -208,7 +208,7 @@ def run_monsoon_demo(
 ) -> dict[str, Any]:
     """Execute end-to-end Mumbai Monsoon storm simulation against a live GeoSurge stack."""
     started = time.perf_counter()
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     hour_floor = now_utc.replace(minute=0, second=0, microsecond=0)
     by_code = load_pincodes_by_code()
 

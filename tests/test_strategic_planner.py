@@ -6,7 +6,7 @@ Runnable via `python3 -m unittest tests/test_strategic_planner.py`.
 from __future__ import annotations
 
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from shared.product_assortment import (
     PRODUCT_CATALOG,
@@ -59,7 +59,7 @@ class TestStrategicPlanner(unittest.TestCase):
             self.assertIn(required, ids)
 
     def test_heat_driver_picks_sun_protection_instead_of_concert_grooming(self) -> None:
-        now = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
         wms = _healthy_wms("122002", "DEL", now)
         scored = score_product_ranges_for_pin(
             pin_code="122002",
@@ -77,7 +77,7 @@ class TestStrategicPlanner(unittest.TestCase):
         self.assertNotIn("concert", pcg["suggested_ad_headline"].lower())
 
     def test_control_cohort_is_strictly_locked_to_zero_live_budget(self) -> None:
-        now = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
         wms = _healthy_wms("400053", "BOM", now)
         scored = score_product_ranges_for_pin(
             pin_code="400053",
@@ -101,7 +101,7 @@ class TestStrategicPlanner(unittest.TestCase):
         self.assertTrue(all(ch["budget_inr"] == 0.0 for ch in brief["channel_mix"]))
 
     def test_treatment_ad_brief_has_channel_mix_zero_sum_and_30d_calendar(self) -> None:
-        now = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
         wms = _healthy_wms("400050", "BOM", now)
         scored = score_product_ranges_for_pin(
             pin_code="400050",

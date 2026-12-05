@@ -3,21 +3,17 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
 
 from engine.config import EngineSettings
 from engine.db.models import (
     OlapGoldDemandScore,
     OlapHourlyActual,
     OlapHourlyAdSpend,
-    PinCodeState,
-    SandboxAdCampaign,
-    WebhookAuditLog,
 )
 from engine.db.postgres import get_session_factory
 from engine.main import create_app
@@ -29,7 +25,7 @@ IST_ZONE = ZoneInfo("Asia/Kolkata")
 
 
 async def _seed_monsoon_cohort_burst(*, rain_mm: float = 24.5) -> None:
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     hour_floor = now_utc.replace(minute=0, second=0, microsecond=0)
     bom_pins = [p for p in load_pincodes_raw() if p["city_id"] == "BOM"]
     factory = get_session_factory()

@@ -12,14 +12,13 @@ import argparse
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ingestion.kafka_utils import GracefulShutdown, KafkaEventPublisher
 from shared import load_pincodes_raw
 from shared.product_assortment import generate_synthetic_wms_inventory
-
-from ingestion.kafka_utils import GracefulShutdown, KafkaEventPublisher
 
 logger = logging.getLogger("geosurge.wms_inventory_feeder")
 
@@ -44,7 +43,7 @@ def _load_file_overrides() -> dict[str, dict[str, dict[str, Any]]]:
 
 def publish_wms_once(publisher: KafkaEventPublisher, pincodes: list[dict[str, Any]]) -> dict[str, int]:
     """Emit per-pin SKU stock snapshots to `signals.wms.inventory`."""
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     file_overrides = _load_file_overrides()
     published = 0
 

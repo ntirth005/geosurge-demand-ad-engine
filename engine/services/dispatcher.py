@@ -7,7 +7,7 @@ import json
 import logging
 import random
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -48,7 +48,7 @@ async def send_alert_webhook(
     if not settings.alert_webhook_url:
         return
     body = {
-        "ts_utc": datetime.now(timezone.utc).isoformat(),
+        "ts_utc": datetime.now(UTC).isoformat(),
         "service": "geosurge-engine",
         "event": event_type,
         "text": message,
@@ -263,7 +263,7 @@ async def run_outbox_and_approval_sweeper_once(
     lease_duration_sec: int = 60,
 ) -> dict[str, int]:
     """Expire overdue approvals and re-dispatch stale `PENDING` webhook outbox entries."""
-    now = now_utc or datetime.now(timezone.utc)
+    now = now_utc or datetime.now(UTC)
     expired_count = 0
     claimed_log_ids: list[UUID] = []
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -93,7 +93,7 @@ class ColdStartScoreResult:
 def to_ist(ts_utc: datetime) -> datetime:
     """Convert a UTC (or naive-assumed-UTC) datetime to Asia/Kolkata."""
     if ts_utc.tzinfo is None:
-        ts_utc = ts_utc.replace(tzinfo=timezone.utc)
+        ts_utc = ts_utc.replace(tzinfo=UTC)
     return ts_utc.astimezone(IST)
 
 

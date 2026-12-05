@@ -112,7 +112,12 @@ def weekly_retrain_and_compact() -> None:
         """Train a candidate LightGBM model on trailing 90 days without overwriting active `latest.json`."""
         import joblib
 
-        from forecasting.features import MODEL_DIR, get_s3_filesystem, get_storage_and_olap_config, load_gold_training_frame
+        from forecasting.features import (
+            MODEL_DIR,
+            get_s3_filesystem,
+            get_storage_and_olap_config,
+            load_gold_training_frame,
+        )
         from forecasting.train import train_and_evaluate
 
         cfg = get_storage_and_olap_config()

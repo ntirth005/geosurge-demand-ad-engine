@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
@@ -43,8 +43,8 @@ def _as_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def _utc_hour_floor(dt: datetime) -> datetime:
@@ -130,7 +130,7 @@ def select_matching_rule(
         else:
             continue
 
-        created = _as_utc(rule.created_at_utc) or datetime.fromtimestamp(0, tz=timezone.utc)
+        created = _as_utc(rule.created_at_utc) or datetime.fromtimestamp(0, tz=UTC)
         candidates.append(((pin_spec, driver_spec, int(rule.priority), created), rule))
 
     if not candidates:
@@ -308,7 +308,7 @@ async def evaluate_all_pins(
     dispatch_async: bool = True,
 ) -> dict[str, Any]:
     """Evaluate all 30 pins against active hysteresis rules inside per-pin row locks."""
-    now = _as_utc(now_utc) or datetime.now(timezone.utc)
+    now = _as_utc(now_utc) or datetime.now(UTC)
     hour_floor = _utc_hour_floor(now)
     spend_date_ist = now.astimezone(IST_ZONE).date()
     adapter = AdPlatformAdapter(settings)
@@ -826,7 +826,7 @@ async def process_approval_decision(
     dispatch_async: bool = True,
 ) -> tuple[PendingBoostApproval, int]:
     """Lock `pending_boost_approvals` + `pin_code_state FOR UPDATE` and execute APPROVE/REJECT."""
-    now = _as_utc(now_utc) or datetime.now(timezone.utc)
+    now = _as_utc(now_utc) or datetime.now(UTC)
     hour_floor = _utc_hour_floor(now)
     spend_date_ist = now.astimezone(IST_ZONE).date()
     adapter = AdPlatformAdapter(settings)

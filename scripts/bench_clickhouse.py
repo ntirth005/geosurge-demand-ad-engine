@@ -16,7 +16,7 @@ import math
 import os
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -88,7 +88,7 @@ def build_seed_rows(
 ) -> list[list[Any]]:
     """Build deterministic 30 pins x `hours` forecast rows for `gold_demand_scores`."""
     pincodes = load_pincodes_raw()
-    anchor_utc = (base_hour_utc or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(
+    anchor_utc = (base_hour_utc or datetime.now(UTC)).astimezone(UTC).replace(
         minute=0, second=0, microsecond=0
     )
     scored_at_utc = anchor_utc

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from engine.config import EngineSettings
@@ -40,7 +40,7 @@ def record_live_wms_override(
     now_utc: datetime | None = None,
 ) -> int:
     """Store live WMS SKU stock levels for a pin code (expires after supply TTL)."""
-    ref = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ref = (now_utc or datetime.now(UTC)).astimezone(UTC)
     existing = _LIVE_WMS_OVERRIDES.get(pin_code)
     merged: dict[str, dict[str, Any]] = dict(existing[1]) if existing else {}
     for item in items:
@@ -62,7 +62,7 @@ def record_live_clickstream_override(
     now_utc: datetime | None = None,
 ) -> None:
     """Store live mobile/web app search & clickstream window for a pin code."""
-    ref = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ref = (now_utc or datetime.now(UTC)).astimezone(UTC)
     _LIVE_CLICKSTREAM_OVERRIDES[pin_code] = (ref, {**payload, "event_ts_utc": ref.isoformat()})
 
 
@@ -182,7 +182,7 @@ def evaluate_pin_assortment(
     include_full_wms: bool = False,
 ) -> dict[str, Any]:
     """Compute multi-factor product range recommendations for a single pin code."""
-    ref = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ref = (now_utc or datetime.now(UTC)).astimezone(UTC)
     pins_by_code = load_pincodes_by_code()
     pin_meta = pins_by_code.get(pin_code)
     if pin_meta is None:
@@ -241,7 +241,7 @@ def evaluate_city_assortment(
     now_utc: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Compute ranked product range recommendations across all pins in a city (or ALL)."""
-    ref = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ref = (now_utc or datetime.now(UTC)).astimezone(UTC)
     target_city = city_id.upper() if city_id and city_id.upper() != "ALL" else None
     pins = [
         p

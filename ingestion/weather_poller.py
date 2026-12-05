@@ -11,17 +11,16 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
-
-from shared import load_pincodes_raw
-from shared.schemas import WeatherEvent
 
 from ingestion.kafka_utils import (
     GracefulShutdown,
     KafkaEventPublisher,
     fetch_json_with_retries,
 )
+from shared import load_pincodes_raw
+from shared.schemas import WeatherEvent
 
 logger = logging.getLogger("geosurge.weather_poller")
 
@@ -60,8 +59,8 @@ def _parse_iso_utc(ts_text: str) -> datetime:
         cleaned = cleaned[:-1] + "+00:00"
     dt = datetime.fromisoformat(cleaned)
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def _safe_float(value: Any, default: float = 0.0) -> float:
@@ -79,7 +78,7 @@ def parse_batched_open_meteo_responses(
     issued_at_utc: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, dict[str, Any]]]]:
     """Transform batched Open-Meteo Weather + AQI JSON arrays into WeatherEvent dicts + errors."""
-    now_utc = issued_at_utc or datetime.now(timezone.utc)
+    now_utc = issued_at_utc or datetime.now(UTC)
     weather_items = weather_response if isinstance(weather_response, list) else [weather_response]
     aqi_items = aqi_response if isinstance(aqi_response, list) else [aqi_response]
 

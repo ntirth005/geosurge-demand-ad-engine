@@ -14,21 +14,20 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
-
-from shared.product_assortment import (
-    get_curated_sports_matches,
-    parse_cricketdata_matches,
-    parse_thesportsdb_events,
-)
-from shared.schemas import EventCategory, LocalEvent, SportsMatchEvent
 
 from ingestion.kafka_utils import (
     GracefulShutdown,
     KafkaEventPublisher,
     fetch_json_with_retries,
 )
+from shared.product_assortment import (
+    get_curated_sports_matches,
+    parse_cricketdata_matches,
+    parse_thesportsdb_events,
+)
+from shared.schemas import EventCategory, LocalEvent, SportsMatchEvent
 
 logger = logging.getLogger("geosurge.sports_schedule_poller")
 
@@ -49,7 +48,7 @@ def fetch_sports_schedules(
     allow_live_network: bool = True,
 ) -> list[dict[str, Any]]:
     """Fetch official sports fixtures from configured live APIs with curated fallback."""
-    ref = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ref = (now_utc or datetime.now(UTC)).astimezone(UTC)
     cric_key = (cricketdata_api_key if cricketdata_api_key is not None else os.getenv("CRICKETDATA_API_KEY", "")).strip()
     tsdb_key = (thesportsdb_api_key if thesportsdb_api_key is not None else os.getenv("THESPORTSDB_API_KEY", "")).strip()
     fd_key = (football_data_api_key if football_data_api_key is not None else os.getenv("FOOTBALL_DATA_API_KEY", "")).strip()
@@ -95,7 +94,7 @@ def fetch_sports_schedules(
                             home = ((m.get("homeTeam") or {}).get("name") or "Home").strip()
                             away = ((m.get("awayTeam") or {}).get("name") or "Away").strip()
                             utc_date = str(m.get("utcDate") or ref.isoformat()).replace("Z", "+00:00")
-                            starts = datetime.fromisoformat(utc_date).astimezone(timezone.utc)
+                            starts = datetime.fromisoformat(utc_date).astimezone(UTC)
                             live_matches.append(
                                 {
                                     "match_id": f"fdata-{m.get('id')}",
@@ -124,7 +123,7 @@ def fetch_sports_schedules(
 
 def poll_once(publisher: KafkaEventPublisher) -> dict[str, int]:
     """Fetch sports schedules and emit to `signals.sports.schedule` and `events.local.feed`."""
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     fixtures = fetch_sports_schedules(now_utc=now_utc)
     published = 0
     mirrored_events = 0

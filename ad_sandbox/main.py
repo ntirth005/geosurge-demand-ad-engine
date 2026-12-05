@@ -8,7 +8,7 @@ import json
 import os
 import re
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -71,7 +71,7 @@ async def _apply_dedup_first_mutation(
 ) -> dict[str, Any]:
     """Execute strict dedup-first campaign insert -> webhook ledger insert -> monotonic update."""
     campaign_key = f"{platform}:{pin_code}"
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     dialect_name = session.bind.dialect.name if session.bind is not None else "postgresql"
     db_now = now_utc.replace(tzinfo=None) if dialect_name == "sqlite" else now_utc
 

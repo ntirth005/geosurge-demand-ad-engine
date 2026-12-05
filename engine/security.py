@@ -31,7 +31,7 @@ def sign_payload_sha256(secret: str, raw_body: bytes) -> str:
 
 def build_approval_action_token(secret: str, approval_id: str, expires_unix: int) -> str:
     """Build signed action token `<expires_unix>.<hex>` scoped to `approval_id:expires_unix`."""
-    msg = f"{approval_id}:{expires_unix}".encode("utf-8")
+    msg = f"{approval_id}:{expires_unix}".encode()
     sig = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
     return f"{expires_unix}.{sig}"
 
@@ -47,7 +47,7 @@ def verify_approval_action_token(secret: str, approval_id: str, token: str | Non
         return False
     if time.time() > expires_unix:
         return False
-    expected_msg = f"{approval_id}:{expires_unix}".encode("utf-8")
+    expected_msg = f"{approval_id}:{expires_unix}".encode()
     expected_sig = hmac.new(secret.encode("utf-8"), expected_msg, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected_sig, provided_sig.strip().lower())
 
@@ -67,7 +67,7 @@ def verify_slack_signature(
         return False
     if abs(time.time() - ts) > 300:
         return False
-    basestring = f"v0:{ts}:".encode("utf-8") + raw_body
+    basestring = f"v0:{ts}:".encode() + raw_body
     expected = "v0=" + hmac.new(signing_secret.encode("utf-8"), basestring, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature_header.strip())
 

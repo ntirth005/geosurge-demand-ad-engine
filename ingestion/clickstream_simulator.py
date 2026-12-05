@@ -9,9 +9,10 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
+from ingestion.kafka_utils import GracefulShutdown, KafkaEventPublisher
 from shared import load_pincodes_raw
 from shared.product_assortment import (
     compute_sports_signal_for_pin,
@@ -19,8 +20,6 @@ from shared.product_assortment import (
     generate_synthetic_clickstream_signals,
     get_curated_sports_matches,
 )
-
-from ingestion.kafka_utils import GracefulShutdown, KafkaEventPublisher
 
 logger = logging.getLogger("geosurge.clickstream_simulator")
 
@@ -32,7 +31,7 @@ def publish_clickstream_once(
     pincodes: list[dict[str, Any]],
 ) -> dict[str, int]:
     """Emit rolling 15m app search & clickstream snapshots for all 30 pins."""
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     fixtures = get_curated_sports_matches("ALL", now_utc=now_utc)
     published = 0
 

@@ -32,7 +32,7 @@ import random
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from lakehouse.batch_medallion_silver_gold import (
@@ -81,9 +81,9 @@ def _parse_iso_utc(raw_ts: str) -> datetime:
         cleaned = cleaned[:-1] + "+00:00"
     dt = datetime.fromisoformat(cleaned)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     else:
-        dt = dt.astimezone(timezone.utc)
+        dt = dt.astimezone(UTC)
     return dt.replace(minute=0, second=0, microsecond=0)
 
 
@@ -268,7 +268,7 @@ def _match_event(
 
 def _deterministic_rng(seed: int, pin_code: str, hour_utc: datetime) -> random.Random:
     digest = hashlib.blake2b(
-        f"{seed}:{pin_code}:{hour_utc.isoformat()}".encode("utf-8"),
+        f"{seed}:{pin_code}:{hour_utc.isoformat()}".encode(),
         digest_size=8,
     ).digest()
     return random.Random(int.from_bytes(digest, "big"))
@@ -403,7 +403,14 @@ def write_silver_backfill_to_iceberg(
 ) -> int:
     """Materialize Silver backfill rows in bounded chunks and `MERGE INTO` Iceberg."""
     from pyspark.sql import functions as F
-    from pyspark.sql.types import DoubleType, IntegerType, StringType, StructField, StructType, TimestampType
+    from pyspark.sql.types import (
+        DoubleType,
+        IntegerType,
+        StringType,
+        StructField,
+        StructType,
+        TimestampType,
+    )
 
     silver_schema = StructType(
         [
@@ -476,12 +483,12 @@ def run_backfill(
     if chunk_days < 1:
         raise ValueError("chunk_days must be >= 1")
 
-    end_dt = (end_hour_utc or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(
+    end_dt = (end_hour_utc or datetime.now(UTC)).astimezone(UTC).replace(
         minute=0, second=0, microsecond=0
     )
     gold_start_dt = end_dt - timedelta(hours=days * 24 - 1)
     silver_start_dt = gold_start_dt - timedelta(hours=LAG_HISTORY_HOURS)
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
 
     pincodes = load_pincodes_raw()
     events = load_events_calendar_raw()

@@ -14,21 +14,20 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
+from ingestion.kafka_utils import (
+    GracefulShutdown,
+    KafkaEventPublisher,
+    fetch_json_with_retries,
+)
 from shared import load_pincodes_raw
 from shared.product_assortment import (
     get_nearby_pois_and_events,
     parse_nager_holidays,
     parse_overpass_pois,
     parse_ticketmaster_events,
-)
-
-from ingestion.kafka_utils import (
-    GracefulShutdown,
-    KafkaEventPublisher,
-    fetch_json_with_retries,
 )
 
 logger = logging.getLogger("geosurge.nearby_events_poller")
@@ -53,7 +52,7 @@ def fetch_nearby_city_context(
     allow_live_network: bool = True,
 ) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
     """Fetch live India holidays and optional Ticketmaster/OSM POIs per city."""
-    ref = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ref = (now_utc or datetime.now(UTC)).astimezone(UTC)
     tm_key = (ticketmaster_api_key if ticketmaster_api_key is not None else os.getenv("TICKETMASTER_API_KEY", "")).strip()
     city_pois: dict[str, list[dict[str, Any]]] = {"BLR": [], "BOM": [], "DEL": []}
     holidays: list[dict[str, Any]] = []
@@ -116,7 +115,7 @@ def fetch_nearby_city_context(
 
 def poll_once(publisher: KafkaEventPublisher, pincodes: list[dict[str, Any]]) -> dict[str, int]:
     """Emit nearby events/POI context per pin code to `signals.nearby.pois`."""
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     enable_osm = os.getenv("ENABLE_OSM_OVERPASS_LIVE", "false").lower() == "true"
     city_pois, holidays = fetch_nearby_city_context(
         now_utc=now_utc,

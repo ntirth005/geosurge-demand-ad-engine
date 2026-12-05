@@ -13,9 +13,14 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
+from ingestion.kafka_utils import (
+    GracefulShutdown,
+    KafkaEventPublisher,
+    fetch_json_with_retries,
+)
 from shared import load_pincodes_raw
 from shared.product_assortment import (
     estimate_synthetic_road_traffic,
@@ -23,12 +28,6 @@ from shared.product_assortment import (
     parse_tomtom_flow_response,
 )
 from shared.schemas import RoadTrafficEvent
-
-from ingestion.kafka_utils import (
-    GracefulShutdown,
-    KafkaEventPublisher,
-    fetch_json_with_retries,
-)
 
 logger = logging.getLogger("geosurge.traffic_poller")
 
@@ -47,7 +46,7 @@ def fetch_traffic_for_pin(
     client: Any | None = None,
 ) -> dict[str, Any]:
     """Fetch live road traffic flow for one pin centroid, falling back cleanly."""
-    ref = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ref = (now_utc or datetime.now(UTC)).astimezone(UTC)
     pin_code = str(pin_row["pin_code"])
     city_id = str(pin_row["city_id"])
     lat = float(pin_row["lat"])
@@ -89,7 +88,7 @@ def fetch_traffic_for_pin(
 
 def poll_once(publisher: KafkaEventPublisher, pincodes: list[dict[str, Any]]) -> dict[str, int]:
     """Poll road traffic across all 30 pins and emit `RoadTrafficEvent` messages."""
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     tt_key = os.getenv("TOMTOM_API_KEY", "").strip()
     hr_key = os.getenv("HERE_API_KEY", "").strip()
     published = 0

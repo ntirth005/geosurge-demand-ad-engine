@@ -19,7 +19,7 @@ import signal
 import sys
 import time
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from lakehouse.spark_session import build_spark_session
@@ -54,7 +54,7 @@ def rows_to_clickhouse_payload(
     updated_at_utc: datetime | None = None,
 ) -> tuple[list[list[Any]], float | None]:
     """Convert collected Spark aggregation rows into ClickHouse insert rows + max event epoch."""
-    now_utc = (updated_at_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now_utc = (updated_at_utc or datetime.now(UTC)).astimezone(UTC)
     payload: list[list[Any]] = []
     max_event_epoch: float | None = None
 
@@ -62,7 +62,7 @@ def rows_to_clickhouse_payload(
         minute_epoch = _get_field(row, "minute_epoch_s")
         if minute_epoch is None:
             continue
-        minute_utc = datetime.fromtimestamp(int(minute_epoch), tz=timezone.utc)
+        minute_utc = datetime.fromtimestamp(int(minute_epoch), tz=UTC)
 
         order_count = max(0, int(_get_field(row, "order_count", 0) or 0))
         gmv_inr = round(float(_get_field(row, "gmv_inr", 0.0) or 0.0), 4)
@@ -157,7 +157,7 @@ class ClickHouseHotOrdersWriter:
                 )
                 elapsed_ms = (time.monotonic() - start_mono) * 1000.0
                 if max_event_epoch is not None:
-                    visibility_sec = max(0.0, datetime.now(timezone.utc).timestamp() - max_event_epoch)
+                    visibility_sec = max(0.0, datetime.now(UTC).timestamp() - max_event_epoch)
                     logger.info(
                         "Batch %s upserted %d rows to %s.hot_orders_minute in %.1f ms "
                         "(latest_event_visibility=%.2fs)",

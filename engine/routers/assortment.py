@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -31,7 +31,7 @@ async def get_assortment_recommendations(
     repo = AnalyticsRepository(settings)
     score_rows = await repo.fetch_latest_demand_scores(session, city_id=city_id)
     scores_by_pin = {str(r["pin_code"]): r for r in score_rows}
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
 
     if pin_code is not None:
         try:
@@ -77,7 +77,7 @@ async def get_pin_signals_breakdown(
             pin_code=pin_code,
             settings=settings,
             score_row=scores_by_pin.get(pin_code),
-            now_utc=datetime.now(timezone.utc),
+            now_utc=datetime.now(UTC),
             include_full_wms=True,
         )
     except KeyError as exc:
@@ -92,7 +92,7 @@ async def list_assortment_data_sources(
 ) -> dict[str, Any]:
     """Return external API vs synthetic signal availability and active runtime mode."""
     return {
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_at_utc": datetime.now(UTC).isoformat(),
         "sources": get_data_source_status(settings),
     }
 

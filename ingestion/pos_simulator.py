@@ -13,21 +13,20 @@ import math
 import os
 import random
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
-
-from shared import load_pincodes_raw
-from shared.causal_demand import (
-    compute_expected_orders,
-    select_sku_category_for_conditions,
-)
-from shared.schemas import OrderEvent
 
 from ingestion.kafka_utils import (
     DEFAULT_USER_AGENT,
     GracefulShutdown,
     KafkaEventPublisher,
 )
+from shared import load_pincodes_raw
+from shared.causal_demand import (
+    compute_expected_orders,
+    select_sku_category_for_conditions,
+)
+from shared.schemas import OrderEvent
 
 logger = logging.getLogger("geosurge.pos_simulator")
 
@@ -84,7 +83,7 @@ def generate_tick_orders(
     rng: random.Random | None = None,
 ) -> list[dict[str, Any]]:
     """Generate micro-batched OrderEvent dictionaries for a single tick interval."""
-    ts = now_utc or datetime.now(timezone.utc)
+    ts = now_utc or datetime.now(UTC)
     gen = rng or random.Random()
     overrides = weather_overrides or {}
     fraction_of_hour = interval_sec / 3600.0

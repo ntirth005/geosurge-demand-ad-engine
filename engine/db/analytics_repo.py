@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from engine.config import EngineSettings, get_settings
@@ -25,7 +25,7 @@ logger = logging.getLogger("geosurge.engine.analytics_repo")
 
 
 def _utc_hour_floor(dt: datetime | None = None) -> datetime:
-    base = (dt or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    base = (dt or datetime.now(UTC)).astimezone(UTC)
     return base.replace(minute=0, second=0, microsecond=0)
 
 
@@ -81,7 +81,7 @@ class AnalyticsRepository:
                 ORDER BY spike_score DESC, pin_code ASC
             """
             res = client.query(exact_sql, parameters=params)
-            rows = [dict(zip(res.column_names, row)) for row in res.result_rows]
+            rows = [dict(zip(res.column_names, row, strict=True)) for row in res.result_rows]
             if rows:
                 return rows
 
@@ -116,7 +116,7 @@ class AnalyticsRepository:
                 ORDER BY spike_score DESC, pin_code ASC
             """
             res_fb = client.query(fallback_sql, parameters=params)
-            return [dict(zip(res_fb.column_names, row)) for row in res_fb.result_rows]
+            return [dict(zip(res_fb.column_names, row, strict=True)) for row in res_fb.result_rows]
         except Exception as exc:
             logger.warning("ClickHouse score lookup failed (%s); returning empty score list", exc)
             return []
@@ -186,7 +186,7 @@ class AnalyticsRepository:
 
     async def fetch_hot_orders_15m(self, session: AsyncSession) -> dict[str, int]:
         """Return `{pin_code: orders_last_15m}` from `hot_orders_minute`."""
-        cutoff = datetime.now(timezone.utc) - timedelta(minutes=15)
+        cutoff = datetime.now(UTC) - timedelta(minutes=15)
         if self.backend == "postgres":
             stmt = (
                 select(
@@ -228,7 +228,7 @@ class AnalyticsRepository:
         window_days: int = 7,
     ) -> dict[str, Any]:
         """Fetch pin-level actual GMV, observed hours, ad spend, and hourly trend series."""
-        cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, window_days))
+        cutoff = datetime.now(UTC) - timedelta(days=max(1, window_days))
         city_filter = city_id.upper() if city_id and city_id.upper() != "ALL" else None
         if self.backend == "postgres":
             return await self._fetch_incrementality_postgres(
@@ -262,7 +262,7 @@ class AnalyticsRepository:
                 GROUP BY city_id, pin_code, cohort
             """
             pin_res = client.query(pin_sql, parameters=params)
-            pin_rows = [dict(zip(pin_res.column_names, r)) for r in pin_res.result_rows]
+            pin_rows = [dict(zip(pin_res.column_names, r, strict=True)) for r in pin_res.result_rows]
 
             series_sql = f"""
                 SELECT
@@ -277,7 +277,7 @@ class AnalyticsRepository:
                 ORDER BY hour_utc ASC
             """
             ser_res = client.query(series_sql, parameters=params)
-            series_rows = [dict(zip(ser_res.column_names, r)) for r in ser_res.result_rows]
+            series_rows = [dict(zip(ser_res.column_names, r, strict=True)) for r in ser_res.result_rows]
             return {"pin_rows": pin_rows, "hourly_series": series_rows}
         except Exception as exc:
             logger.warning("ClickHouse incrementality query failed (%s)", exc)
@@ -354,7 +354,7 @@ class AnalyticsRepository:
         active_multiplier: float,
     ) -> None:
         """Record incremental ad spend in `hourly_ad_spend` (ClickHouse or Postgres mirror)."""
-        now_utc = datetime.now(timezone.utc)
+        now_utc = datetime.now(UTC)
         hour_floor = _utc_hour_floor(hour_utc)
 
         if self.backend == "postgres":
@@ -460,8 +460,8 @@ class AnalyticsRepository:
         active_ad_multiplier: float,
     ) -> None:
         """Upsert 1-minute hot order bucket into Postgres Cloud-Lite OLAP mirror."""
-        now_utc = datetime.now(timezone.utc)
-        minute_floor = event_ts_utc.astimezone(timezone.utc).replace(second=0, microsecond=0)
+        now_utc = datetime.now(UTC)
+        minute_floor = event_ts_utc.astimezone(UTC).replace(second=0, microsecond=0)
         hour_floor = _utc_hour_floor(event_ts_utc)
 
         hot = await session.get(
@@ -510,13 +510,13 @@ class AnalyticsRepository:
 
     async def get_latest_score_age_sec(self, session: AsyncSession) -> float | None:
         """Return seconds elapsed since the newest `scored_at_utc` in `gold_demand_scores`."""
-        now_utc = datetime.now(timezone.utc)
+        now_utc = datetime.now(UTC)
         if self.backend == "postgres":
             latest = await session.scalar(select(func.max(OlapGoldDemandScore.scored_at_utc)))
             if latest is None:
                 return None
             if latest.tzinfo is None:
-                latest = latest.replace(tzinfo=timezone.utc)
+                latest = latest.replace(tzinfo=UTC)
             return max(0.0, (now_utc - latest).total_seconds())
 
         def _query_ch() -> float | None:
@@ -527,7 +527,7 @@ class AnalyticsRepository:
                 if val is None or (isinstance(val, datetime) and val.year < 2000):
                     return None
                 if val.tzinfo is None:
-                    val = val.replace(tzinfo=timezone.utc)
+                    val = val.replace(tzinfo=UTC)
                 return max(0.0, (now_utc - val).total_seconds())
             except Exception:
                 return None

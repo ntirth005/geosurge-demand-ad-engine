@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -149,7 +149,7 @@ async def ingest_store_capacity(
             detail=f"Pin code {payload.pin_code} is not registered.",
         )
 
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     if payload.utilization_pct is not None:
         state.live_capacity_utilization_pct = Decimal(f"{payload.utilization_pct:.2f}")
     if payload.rider_eta_min is not None:
@@ -178,7 +178,7 @@ async def ingest_wms_inventory(
             detail=f"Pin code {payload.pin_code} is not registered.",
         )
 
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     items_dicts = [item.model_dump() for item in payload.items]
     updated_count = record_live_wms_override(
         payload.pin_code,
@@ -224,7 +224,7 @@ async def ingest_clickstream_signals(
             detail=f"Pin code {payload.pin_code} is not registered.",
         )
 
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     body = payload.model_dump(mode="json")
     record_live_clickstream_override(payload.pin_code, body, now_utc=now_utc)
 

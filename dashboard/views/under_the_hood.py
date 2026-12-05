@@ -59,8 +59,8 @@ def render_under_the_hood_view(client: GeoSurgeApiClient, *, city_id: str = "ALL
     active_boost_pins = [p for p in pins if p.get("current_state") == "BOOST_ACTIVE"]
     cooldown_pins = [p for p in pins if p.get("current_state") == "COOLDOWN"]
     enabled_rules = [r for r in rules if r.get("is_enabled")]
-    delivered_hooks = [l for l in logs if l.get("delivery_status") == "DELIVERED"]
-    control_blocks = [l for l in logs if l.get("action") == "SUPPRESSED_CONTROL"]
+    delivered_hooks = [log for log in logs if log.get("delivery_status") == "DELIVERED"]
+    control_blocks = [log for log in logs if log.get("action") == "SUPPRESSED_CONTROL"]
     boosted_campaigns = [c for c in campaigns if float(c.get("current_multiplier", 1.0)) > 1.0]
 
     with s1:
@@ -164,7 +164,7 @@ def render_under_the_hood_view(client: GeoSurgeApiClient, *, city_id: str = "ALL
             else:
                 st.caption("No sandbox campaigns seeded for this pin.")
 
-    pin_logs = [l for l in logs if str(l.get("pin_code")) == pin_code]
+    pin_logs = [log for log in logs if str(log.get("pin_code")) == pin_code]
     with st.expander(f"Recent Audit Log Trail for Pin {pin_code} ({len(pin_logs)} events)", expanded=bool(pin_logs)):
         if pin_logs:
             for item in pin_logs[:5]:

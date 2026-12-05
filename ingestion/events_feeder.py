@@ -9,13 +9,12 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ingestion.kafka_utils import GracefulShutdown, KafkaEventPublisher
 from shared import load_events_calendar_raw
 from shared.schemas import LocalEvent
-
-from ingestion.kafka_utils import GracefulShutdown, KafkaEventPublisher
 
 logger = logging.getLogger("geosurge.events_feeder")
 
@@ -29,7 +28,7 @@ def select_active_or_upcoming_events(
     include_all: bool = False,
 ) -> list[dict[str, Any]]:
     """Filter events active now or starting within `lookahead_hours` (or return full calendar)."""
-    ref = now_utc or datetime.now(timezone.utc)
+    ref = now_utc or datetime.now(UTC)
     horizon = ref + timedelta(hours=lookahead_hours)
     selected: list[dict[str, Any]] = []
 
@@ -47,7 +46,7 @@ def publish_events_once(
     lookahead_hours: int = 72,
 ) -> dict[str, int]:
     """Validate and emit active/upcoming events to `events.local.feed`."""
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     calendar = load_events_calendar_raw()
     candidates = select_active_or_upcoming_events(
         calendar=calendar,

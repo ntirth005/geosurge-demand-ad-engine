@@ -6,7 +6,7 @@ import argparse
 import json
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +70,7 @@ def build_cloud_lite_score_rows(
     aqi_by_pin: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Build 30 x horizon_hours score rows using real Open-Meteo data + Cold-Start Prior."""
-    now = now_utc or datetime.now(timezone.utc)
+    now = now_utc or datetime.now(UTC)
     start_hour = now.replace(minute=0, second=0, microsecond=0)
     rows: list[dict[str, Any]] = []
 

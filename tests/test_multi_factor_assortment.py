@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import ast
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from shared.pos_adapters import infer_sku_category
@@ -19,8 +19,6 @@ from shared.product_assortment import (
     SKU_CATEGORIES,
     SKU_SUBGROUPS,
     compute_sports_signal_for_pin,
-    estimate_synthetic_road_traffic,
-    generate_synthetic_clickstream_signals,
     generate_synthetic_pos_baskets,
     generate_synthetic_wms_inventory,
     get_curated_sports_matches,
@@ -83,7 +81,7 @@ class TestMultiFactorAssortment(unittest.TestCase):
         self.assertEqual(infer_sku_category(["25g Protein Shake Choc"]), "BREAKFAST_DAIRY_RTE")
 
     def test_external_api_response_parsers(self) -> None:
-        now = datetime(2026, 12, 3, 14, 30, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 3, 14, 30, tzinfo=UTC)
 
         cric = parse_cricketdata_matches(
             {
@@ -192,7 +190,7 @@ class TestMultiFactorAssortment(unittest.TestCase):
         self.assertEqual(pois[0]["poi_type"], "STADIUM")
 
     def test_wms_stockout_strictly_suppresses_category_and_boosts_near_expiry(self) -> None:
-        now = datetime(2026, 12, 3, 14, 30, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 3, 14, 30, tzinfo=UTC)
         # Force all 3 RAINWEAR_UMBRELLA SKUs to 0 available (OOS)
         # and force HOT_FOOD_BEVERAGE SKU-HFB-02 to overstock near expiry
         overrides = {
@@ -217,7 +215,7 @@ class TestMultiFactorAssortment(unittest.TestCase):
         self.assertGreater(by_cat["HOT_FOOD_BEVERAGE"]["composite_score"], 60.0)
 
     def test_market_basket_mining_and_context_ranking(self) -> None:
-        now_match = datetime(2026, 12, 3, 14, 30, tzinfo=timezone.utc)  # 20:00 IST match prime time
+        now_match = datetime(2026, 12, 3, 14, 30, tzinfo=UTC)  # 20:00 IST match prime time
         baskets = generate_synthetic_pos_baskets("400001", now_match, context_tag="SPORTS_MATCH")
         rules = mine_market_basket_rules(baskets)
         self.assertGreater(len(rules), 0)
@@ -282,7 +280,7 @@ class TestMultiFactorAssortment(unittest.TestCase):
         self.assertIn("SEASONAL_FESTIVAL_GIFTING", top_two)
 
         # Scenario C: Morning rush (08:30 IST = 03:00 UTC) -> BREAKFAST_DAIRY_RTE ranks #1
-        now_morning = datetime(2026, 12, 3, 3, 0, tzinfo=timezone.utc)
+        now_morning = datetime(2026, 12, 3, 3, 0, tzinfo=UTC)
         morning_scored = score_product_ranges_for_pin(
             pin_code="560066",
             city_id="BLR",

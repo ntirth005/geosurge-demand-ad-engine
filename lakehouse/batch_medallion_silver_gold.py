@@ -25,12 +25,11 @@ import math
 import os
 import time
 from collections.abc import Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from shared import load_pincodes_raw
-
 from lakehouse.spark_session import build_spark_session, init_iceberg_tables
+from shared import load_pincodes_raw
 
 logger = logging.getLogger("geosurge.lakehouse.medallion_batch")
 
@@ -52,16 +51,16 @@ HOURLY_ACTUALS_COLUMNS = [
 
 def _parse_utc_hour(raw_ts: str | None) -> datetime:
     if raw_ts is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         return now.replace(minute=0, second=0, microsecond=0)
     cleaned = raw_ts.strip()
     if cleaned.endswith("Z"):
         cleaned = cleaned[:-1] + "+00:00"
     dt = datetime.fromisoformat(cleaned)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     else:
-        dt = dt.astimezone(timezone.utc)
+        dt = dt.astimezone(UTC)
     return dt.replace(minute=0, second=0, microsecond=0)
 
 
@@ -72,7 +71,7 @@ def build_hour_window(
     """Return inclusive `(start_hour_utc, end_hour_utc)` aligned to whole UTC hours."""
     if lookback_hours < 1:
         raise ValueError("lookback_hours must be >= 1")
-    end_dt = (end_hour_utc or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(
+    end_dt = (end_hour_utc or datetime.now(UTC)).astimezone(UTC).replace(
         minute=0, second=0, microsecond=0
     )
     start_dt = end_dt - timedelta(hours=lookback_hours - 1)
@@ -467,13 +466,13 @@ def silver_rows_to_actuals_payload(
     updated_at_utc: datetime | None = None,
 ) -> list[list[Any]]:
     """Convert collected Silver hourly rows into ClickHouse `hourly_actuals` insert rows."""
-    now_utc = (updated_at_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now_utc = (updated_at_utc or datetime.now(UTC)).astimezone(UTC)
     payload: list[list[Any]] = []
     for row in rows:
         hour_epoch = _get_field(row, "hour_epoch_s")
         if hour_epoch is None:
             continue
-        hour_utc = datetime.fromtimestamp(int(hour_epoch), tz=timezone.utc)
+        hour_utc = datetime.fromtimestamp(int(hour_epoch), tz=UTC)
         actual_orders = max(0, int(_get_field(row, "order_count", 0) or 0))
         actual_gmv_inr = round(max(0.0, float(_get_field(row, "gmv_inr", 0.0) or 0.0)), 4)
         avg_mult_raw = _get_field(row, "avg_active_multiplier", 1.0)
@@ -598,7 +597,7 @@ def run_medallion_batch(
 ) -> dict[str, Any]:
     """Run Bronze -> Silver -> Gold incremental MERGE INTO + ClickHouse `hourly_actuals` sync."""
     start_dt, end_dt = build_hour_window(lookback_hours=lookback_hours, end_hour_utc=end_hour_utc)
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     silver_rows = merge_bronze_to_silver(spark, start_dt, end_dt, now_utc)
     gold_rows = merge_silver_to_gold(spark, start_dt, end_dt, now_utc)
     ch_synced_rows = (
