@@ -1,0 +1,12 @@
+{
+  "name": "geosurge-demand-ad-engine",
+  "version": "1.0.0",
+  "private": true,
+  "description": "GeoSurge Hyper-Local Demand & 7-Factor Product Assortment Preview Server",
+  "scripts": {
+    "dev": "python3 scripts/preview_server.py",
+    "start": "python3 scripts/preview_server.py",
+    "build": "python3 -m py_compile scripts/preview_server.py shared/product_assortment.py shared/pos_adapters.py && python3 -c \"import scripts.preview_server\"",
+    "lint": "python3 -m unittest tests/test_multi_factor_assortment.py"
+  }
+}

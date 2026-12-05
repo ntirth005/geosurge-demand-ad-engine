@@ -38,5 +38,12 @@ create_topic "events.local.feed" 3 2592000000     # 30 days
 create_topic "orders.pos.stream" 6 604800000      # 7 days
 create_topic "dlq.ingestion.errors" 3 1209600000  # 14 days
 
+# Multi-Factor Product Assortment Signal Streams (Doc 8)
+create_topic "signals.sports.schedule" 3 604800000  # 7 days
+create_topic "signals.road.traffic" 6 259200000     # 3 days
+create_topic "signals.wms.inventory" 6 259200000    # 3 days
+create_topic "signals.app.clickstream" 6 259200000  # 3 days
+create_topic "signals.nearby.pois" 3 604800000      # 7 days
+
 echo "[kafka-init] Active topics:"
 "${KAFKA_TOPICS_BIN}" --bootstrap-server "${BOOTSTRAP}" --list

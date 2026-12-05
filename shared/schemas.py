@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -38,12 +38,76 @@ class DriverCategory(str, Enum):
 
 
 class SkuCategory(str, Enum):
+    # Original 6 core categories
     HOT_FOOD_BEVERAGE = "HOT_FOOD_BEVERAGE"
     COLD_DRINKS_ICE_CREAM = "COLD_DRINKS_ICE_CREAM"
     RAINWEAR_UMBRELLA = "RAINWEAR_UMBRELLA"
     AIR_CARE_HEALTH = "AIR_CARE_HEALTH"
     SNACKS_PARTY = "SNACKS_PARTY"
     GROCERY_ESSENTIALS = "GROCERY_ESSENTIALS"
+    # 7 high-margin expansion categories
+    PERSONAL_CARE_GROOMING = "PERSONAL_CARE_GROOMING"
+    PHARMA_OTC_WELLNESS = "PHARMA_OTC_WELLNESS"
+    ELECTRONICS_ACCESSORIES = "ELECTRONICS_ACCESSORIES"
+    CLEANING_HOUSEHOLD = "CLEANING_HOUSEHOLD"
+    BABY_PET_CARE = "BABY_PET_CARE"
+    SEASONAL_FESTIVAL_GIFTING = "SEASONAL_FESTIVAL_GIFTING"
+    BREAKFAST_DAIRY_RTE = "BREAKFAST_DAIRY_RTE"
+
+
+class SkuSubgroup(str, Enum):
+    # HOT_FOOD_BEVERAGE
+    CHAI_COFFEE_PREMIX = "CHAI_COFFEE_PREMIX"
+    HOT_SNACKS_READY_MEALS = "HOT_SNACKS_READY_MEALS"
+    SOUPS_NOODLES_BOWLS = "SOUPS_NOODLES_BOWLS"
+    # RAINWEAR_UMBRELLA
+    UMBRELLAS_WINDPROOF = "UMBRELLAS_WINDPROOF"
+    RAINCOATS_PONCHOS = "RAINCOATS_PONCHOS"
+    WATERPROOF_FOOTWEAR_GEAR = "WATERPROOF_FOOTWEAR_GEAR"
+    # COLD_DRINKS_ICE_CREAM
+    ICE_CREAM_TUBS_BARS = "ICE_CREAM_TUBS_BARS"
+    HYDRATION_ELECTROLYTES = "HYDRATION_ELECTROLYTES"
+    SODAS_MIXERS_ENERGY = "SODAS_MIXERS_ENERGY"
+    # AIR_CARE_HEALTH
+    RESPIRATORY_MASKS = "RESPIRATORY_MASKS"
+    PURIFIERS_FILTERS = "PURIFIERS_FILTERS"
+    STEAM_THROAT_RELIEF = "STEAM_THROAT_RELIEF"
+    # SNACKS_PARTY
+    CHIPS_NACHOS_DIPS = "CHIPS_NACHOS_DIPS"
+    ICE_PARTY_MIXERS = "ICE_PARTY_MIXERS"
+    DESSERTS_BITE_SWEETS = "DESSERTS_BITE_SWEETS"
+    # GROCERY_ESSENTIALS
+    DAIRY_BREAD_EGGS = "DAIRY_BREAD_EGGS"
+    COOKING_MEAL_KITS = "COOKING_MEAL_KITS"
+    FRESH_FRUITS_VEGGIES = "FRESH_FRUITS_VEGGIES"
+    # PERSONAL_CARE_GROOMING
+    SUN_HEAT_PROTECTION = "SUN_HEAT_PROTECTION"
+    DEO_WIPES_HYGIENE = "DEO_WIPES_HYGIENE"
+    SHAVING_QUICK_GROOM = "SHAVING_QUICK_GROOM"
+    # PHARMA_OTC_WELLNESS
+    MOSQUITO_VECTOR_CARE = "MOSQUITO_VECTOR_CARE"
+    PAIN_FEVER_FIRST_AID = "PAIN_FEVER_FIRST_AID"
+    GUT_DIGESTIVE_RELIEF = "GUT_DIGESTIVE_RELIEF"
+    # ELECTRONICS_ACCESSORIES
+    CHARGING_POWER_BACKUP = "CHARGING_POWER_BACKUP"
+    BATTERIES_LIGHTING = "BATTERIES_LIGHTING"
+    AUDIO_MOBILE_ESSENTIALS = "AUDIO_MOBILE_ESSENTIALS"
+    # CLEANING_HOUSEHOLD
+    DISINFECTANTS_FLOOR_CARE = "DISINFECTANTS_FLOOR_CARE"
+    LAUNDRY_FABRIC_CARE = "LAUNDRY_FABRIC_CARE"
+    TRASH_PEST_UTILITY = "TRASH_PEST_UTILITY"
+    # BABY_PET_CARE
+    DIAPERS_WIPES_BABY = "DIAPERS_WIPES_BABY"
+    BABY_FOOD_FORMULA = "BABY_FOOD_FORMULA"
+    PET_FOOD_TREATS = "PET_FOOD_TREATS"
+    # SEASONAL_FESTIVAL_GIFTING
+    POOJA_RITUAL_KITS = "POOJA_RITUAL_KITS"
+    SWEETS_CHOCOLATE_BOXES = "SWEETS_CHOCOLATE_BOXES"
+    GREETING_WRAP_PARTY = "GREETING_WRAP_PARTY"
+    # BREAKFAST_DAIRY_RTE
+    CEREALS_OATS_GRANOLA = "CEREALS_OATS_GRANOLA"
+    SPREADS_JAMS_HONEY = "SPREADS_JAMS_HONEY"
+    COLD_BREW_PROTEIN_SHAKES = "COLD_BREW_PROTEIN_SHAKES"
 
 
 class AdPlatform(str, Enum):
@@ -245,3 +309,99 @@ class ApprovalDecisionRequest(BaseModel):
     approval_id: UUID | None = None
     decision: Literal["APPROVE", "REJECT"]
     decided_by: str = Field(..., min_length=2, max_length=80)
+
+
+class SportsMatchEvent(BaseModel):
+    """Kafka contract for topic `signals.sports.schedule`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    match_id: str = Field(..., min_length=2, max_length=120)
+    event_ts_utc: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    sport: Literal["CRICKET", "FOOTBALL", "KABADDI", "BADMINTON", "OTHER"] = "CRICKET"
+    league: str = Field(..., min_length=2, max_length=120)
+    match_name: str = Field(..., min_length=2, max_length=180)
+    venue: str = Field(..., min_length=2, max_length=160)
+    city_id: Literal["BLR", "BOM", "DEL", "ALL"] = "ALL"
+    venue_pin_code: str | None = Field(default=None, pattern=r"^\d{6}$")
+    starts_at_utc: datetime
+    ends_at_utc: datetime
+    impact_score: float = Field(..., ge=0.0, le=1.0)
+    source: str = Field(default="synthetic_fallback:curated_schedule", min_length=2, max_length=80)
+
+    @field_validator("event_ts_utc", "starts_at_utc", "ends_at_utc", mode="after")
+    @classmethod
+    def normalize_utc(cls, value: datetime) -> datetime:
+        return _ensure_utc(value)  # type: ignore[return-value]
+
+
+class RoadTrafficEvent(BaseModel):
+    """Kafka contract for topic `signals.road.traffic`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(default_factory=lambda: str(uuid4()))
+    event_ts_utc: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    pin_code: str = Field(..., pattern=r"^\d{6}$")
+    city_id: CityId
+    current_speed_kmh: float = Field(..., ge=0.0, le=200.0)
+    free_flow_speed_kmh: float = Field(..., gt=0.0, le=200.0)
+    congestion_index: float = Field(..., ge=0.0, le=1.0)
+    travel_time_ratio: float = Field(..., ge=1.0, le=20.0)
+    road_closure: bool = False
+    estimated_rider_delay_min: int = Field(..., ge=0, le=180)
+    traffic_level: Literal["FREE_FLOW", "MODERATE", "HEAVY", "GRIDLOCK"]
+    data_source: str = Field(default="synthetic_fallback:ist_traffic_model", min_length=2, max_length=80)
+
+    @field_validator("event_ts_utc", mode="after")
+    @classmethod
+    def normalize_utc(cls, value: datetime) -> datetime:
+        return _ensure_utc(value)  # type: ignore[return-value]
+
+
+class WmsInventoryItemIngest(BaseModel):
+    """Single SKU stock update from a live dark-store WMS/ERP feed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sku_id: str = Field(..., min_length=2, max_length=48)
+    on_hand_qty: int = Field(..., ge=0, le=100000)
+    reserved_qty: int = Field(default=0, ge=0, le=100000)
+    hours_to_expiry: int | None = Field(default=None, ge=0, le=87600)
+
+
+class WmsInventoryIngestRequest(BaseModel):
+    """Payload contract for POST /api/v1/ingest/wms-inventory."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pin_code: str = Field(..., pattern=r"^\d{6}$")
+    items: list[WmsInventoryItemIngest] = Field(..., min_length=1, max_length=200)
+    source: str = Field(default="ingested_live:wms_webhook", min_length=2, max_length=80)
+
+
+class ClickstreamQueryItem(BaseModel):
+    """Trending query record from live mobile app search telemetry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(..., min_length=1, max_length=120)
+    sku_category: SkuCategory
+    searches_15m: int = Field(..., ge=0, le=1000000)
+    search_lift_x: float = Field(default=1.0, ge=0.0, le=50.0)
+    add_to_cart_rate: float = Field(default=0.15, ge=0.0, le=1.0)
+
+
+class ClickstreamIngestRequest(BaseModel):
+    """Payload contract for POST /api/v1/ingest/clickstream."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pin_code: str = Field(..., pattern=r"^\d{6}$")
+    window_minutes: int = Field(default=15, ge=1, le=120)
+    category_search_lift: dict[str, float] = Field(default_factory=dict)
+    category_atc_rate: dict[str, float] = Field(default_factory=dict)
+    trending_queries: list[ClickstreamQueryItem] = Field(default_factory=list)
+    zero_result_queries: list[dict[str, Any]] = Field(default_factory=list)
+    total_searches_15m: int = Field(default=0, ge=0, le=10000000)
+

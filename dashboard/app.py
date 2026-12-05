@@ -8,6 +8,7 @@ from dashboard.api_client import GeoSurgeApiClient
 from dashboard.components.health_banner import render_health_banner
 from dashboard.views.geo_heatmap import render_geo_heatmap_view
 from dashboard.views.iroas_analytics import render_iroas_analytics_view
+from dashboard.views.product_assortment import render_product_assortment_view
 from dashboard.views.rule_builder import render_rule_builder_view
 from dashboard.views.under_the_hood import render_under_the_hood_view
 from dashboard.views.webhook_audit import render_webhook_audit_view
@@ -39,6 +40,7 @@ def main() -> None:
             "2. Hysteresis Rules & Approvals",
             "3. Webhook Audit & Ad Sandbox",
             "4. Geo-Holdout iROAS",
+            "5. Product Range & Signal Fusion",
         ],
     )
     auto_refresh = st.sidebar.checkbox("Live Auto-Refresh (15s)", value=False)
@@ -49,7 +51,8 @@ def main() -> None:
         "• **View 1:** Map, weather & AI SHAP reasons  \n"
         "• **View 2:** Boost triggers & safety rules  \n"
         "• **View 3:** Signed ad-platform updates  \n"
-        "• **View 4:** A/B profit proof (iROAS)"
+        "• **View 4:** A/B profit proof (iROAS)  \n"
+        "• **View 5:** 7-factor product ranges, 13×39 taxonomy & export"
     )
     st.sidebar.caption(f"API Target: `{client.base_url}`")
 
@@ -78,8 +81,10 @@ def main() -> None:
         render_rule_builder_view(client, city_id=city_id)
     elif selected_view.startswith("3."):
         render_webhook_audit_view(client, city_id=city_id)
-    else:
+    elif selected_view.startswith("4."):
         render_iroas_analytics_view(client, city_id=city_id)
+    else:
+        render_product_assortment_view(client, city_id=city_id)
 
 
 if __name__ == "__main__":

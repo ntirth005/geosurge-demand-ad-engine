@@ -24,6 +24,7 @@ from engine.rate_limit import HAS_SLOWAPI, limiter
 from engine.routers import (
     analytics,
     approvals,
+    assortment,
     ingest,
     internal,
     rules,
@@ -131,6 +132,7 @@ def create_app(
     app.include_router(spikes.router)
     app.include_router(rules.router)
     app.include_router(approvals.router)
+    app.include_router(assortment.router)
     app.include_router(ingest.router)
     app.include_router(webhooks.router)
     app.include_router(analytics.router)

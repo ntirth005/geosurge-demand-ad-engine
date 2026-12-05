@@ -156,3 +156,18 @@ class GeoSurgeApiClient:
 
     def get_system_health(self) -> dict[str, Any]:
         return self._request("GET", "/api/v1/system/health")
+
+    def get_assortment_recommendations(
+        self, *, city_id: str = "ALL", pin_code: str | None = None
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"city_id": city_id}
+        if pin_code:
+            params["pin_code"] = pin_code
+        return self._request("GET", "/api/v1/assortment/recommendations", params=params)
+
+    def get_pin_signals(self, pin_code: str) -> dict[str, Any]:
+        return self._request("GET", f"/api/v1/assortment/signals/{pin_code}")
+
+    def get_assortment_data_sources(self) -> list[dict[str, Any]]:
+        data = self._request("GET", "/api/v1/assortment/data-sources")
+        return data.get("sources", [])

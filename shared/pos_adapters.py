@@ -16,11 +16,18 @@ from shared import load_pincodes_by_code
 SUPPORTED_POS_SOURCES = ("native", "shopify", "petpooja", "urbanpiper")
 
 _SKU_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
-    (("umbrella", "raincoat", "poncho", "rain"), "RAINWEAR_UMBRELLA"),
-    (("mask", "purifier", "inhaler", "filter", "n95", "air"), "AIR_CARE_HEALTH"),
-    (("cold coffee", "iced tea", "iced coffee", "ice cream", "cold", "cola", "soda", "juice", "lassi", "shake", "cooler"), "COLD_DRINKS_ICE_CREAM"),
-    (("chai", "tea", "coffee", "soup", "maggi", "pakora", "hot", "biryani", "pizza", "burger"), "HOT_FOOD_BEVERAGE"),
-    (("chips", "snack", "nachos", "popcorn", "party", "namkeen", "sweets", "mithai"), "SNACKS_PARTY"),
+    (("umbrella", "raincoat", "poncho", "waterproof", "shoe cover", "rain"), "RAINWEAR_UMBRELLA"),
+    (("mosquito", "liquid vaporizer", "repellent", "antiseptic", "bandage", "pain relief", "antacid", "probiotic", "ors powder"), "PHARMA_OTC_WELLNESS"),
+    (("n95", "kn95", "air mask", "mask", "air purifier", "hepa", "carbon pre-filter", "electric vaporizer", "inhaler", "lozenge"), "AIR_CARE_HEALTH"),
+    (("cold brew", "iced latte", "protein shake", "oats", "muesli", "granola", "peanut butter", "raw honey", "berry jam"), "BREAKFAST_DAIRY_RTE"),
+    (("cold coffee", "iced tea", "iced coffee", "ice cream", "chocobar", "tender coconut", "lemon ors", "glucose", "cola", "soda", "tonic", "energy drink", "juice", "lassi", "cooler"), "COLD_DRINKS_ICE_CREAM"),
+    (("filter coffee", "chai", "tea", "coffee", "soup", "maggi", "noodles", "khichdi", "pakora", "samosa", "momos", "hot", "biryani", "pizza", "burger"), "HOT_FOOD_BEVERAGE"),
+    (("spf", "sunscreen", "aloe vera", "lip balm", "wet wipes", "deodorant", "face wash", "razor", "dry shampoo", "hair wax"), "PERSONAL_CARE_GROOMING"),
+    (("power bank", "usb-c", "adapter", "cable", "battery", "batteries", "led bulb", "earphones", "phone mount"), "ELECTRONICS_ACCESSORIES"),
+    (("disinfectant", "bathroom cleaner", "detergent", "fabric conditioner", "stain remover", "garbage bag", "drain cleaner"), "CLEANING_HOUSEHOLD"),
+    (("diaper", "baby wipes", "infant cereal", "formula", "fruit puree", "dog gravy", "cat dry food", "chew sticks", "pet"), "BABY_PET_CARE"),
+    (("agarbatti", "camphor", "diya", "pooja", "mithai", "truffle", "dry fruit", "gift bag", "birthday candle", "balloons"), "SEASONAL_FESTIVAL_GIFTING"),
+    (("chips", "snack", "nachos", "popcorn", "brownie", "choco lava", "party ice", "party", "namkeen", "sweets"), "SNACKS_PARTY"),
 )
 
 
@@ -65,6 +72,13 @@ def infer_sku_category(item_titles: list[str], explicit_category: str | None = N
         "AIR_CARE_HEALTH",
         "SNACKS_PARTY",
         "GROCERY_ESSENTIALS",
+        "PERSONAL_CARE_GROOMING",
+        "PHARMA_OTC_WELLNESS",
+        "ELECTRONICS_ACCESSORIES",
+        "CLEANING_HOUSEHOLD",
+        "BABY_PET_CARE",
+        "SEASONAL_FESTIVAL_GIFTING",
+        "BREAKFAST_DAIRY_RTE",
     }
     if explicit_category and explicit_category.upper() in valid_categories:
         return explicit_category.upper()

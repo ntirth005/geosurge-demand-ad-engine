@@ -78,6 +78,17 @@ class KafkaEventPublisher:
         )
         self._producer.poll(0)
 
+    def publish_json(self, topic: str, key: str, payload: dict[str, Any]) -> None:
+        """Serialize a JSON-compatible dictionary to UTF-8 bytes and produce to Kafka."""
+        payload_bytes = json.dumps(payload, default=str).encode("utf-8")
+        self._producer.produce(
+            topic=topic,
+            key=key.encode("utf-8"),
+            value=payload_bytes,
+            on_delivery=self._delivery_cb,
+        )
+        self._producer.poll(0)
+
     def publish_dlq(
         self,
         source_topic: str,

@@ -16,8 +16,17 @@ from engine.db.analytics_repo import AnalyticsRepository
 from engine.db.models import PinCodeState
 from engine.db.postgres import get_db_session
 from engine.security import require_api_write_key, verify_vendor_pos_request
+from engine.services.assortment_service import (
+    record_live_clickstream_override,
+    record_live_wms_override,
+)
+from shared import load_pincodes_by_code
 from shared.pos_adapters import POSAdapterError, normalize_pos_payload
-from shared.schemas import StoreCapacityIngest
+from shared.schemas import (
+    ClickstreamIngestRequest,
+    StoreCapacityIngest,
+    WmsInventoryIngestRequest,
+)
 
 logger = logging.getLogger("geosurge.engine.ingest")
 
@@ -154,4 +163,83 @@ async def ingest_store_capacity(
     return {
         "pin_code": state.pin_code,
         "capacity_updated_at_utc": now_utc.isoformat(),
+    }
+
+
+@router.post("/wms-inventory", dependencies=[Depends(require_api_write_key)])
+async def ingest_wms_inventory(
+    payload: WmsInventoryIngestRequest,
+    settings: EngineSettings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Ingest live dark-store WMS SKU inventory snapshot to gate ad promotions."""
+    if payload.pin_code not in load_pincodes_by_code():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pin code {payload.pin_code} is not registered.",
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    items_dicts = [item.model_dump() for item in payload.items]
+    updated_count = record_live_wms_override(
+        payload.pin_code,
+        items_dicts,
+        source=payload.source,
+        now_utc=now_utc,
+    )
+
+    if settings.deployment_mode == "full":
+        producer = _get_kafka_producer(settings.kafka_bootstrap_servers)
+        if producer is not None:
+            for item in items_dicts:
+                producer.produce(
+                    "signals.wms.inventory",
+                    key=payload.pin_code.encode("utf-8"),
+                    value=json.dumps(
+                        {
+                            "pin_code": payload.pin_code,
+                            "updated_at_utc": now_utc.isoformat(),
+                            "source": payload.source,
+                            **item,
+                        }
+                    ).encode("utf-8"),
+                )
+            producer.flush(2.0)
+
+    return {
+        "pin_code": payload.pin_code,
+        "updated_skus": updated_count,
+        "updated_at_utc": now_utc.isoformat(),
+    }
+
+
+@router.post("/clickstream", dependencies=[Depends(require_api_write_key)])
+async def ingest_clickstream_signals(
+    payload: ClickstreamIngestRequest,
+    settings: EngineSettings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Ingest live mobile/web app search velocity & clickstream logs for a pin code."""
+    if payload.pin_code not in load_pincodes_by_code():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pin code {payload.pin_code} is not registered.",
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    body = payload.model_dump(mode="json")
+    record_live_clickstream_override(payload.pin_code, body, now_utc=now_utc)
+
+    if settings.deployment_mode == "full":
+        producer = _get_kafka_producer(settings.kafka_bootstrap_servers)
+        if producer is not None:
+            producer.produce(
+                "signals.app.clickstream",
+                key=payload.pin_code.encode("utf-8"),
+                value=json.dumps({**body, "event_ts_utc": now_utc.isoformat()}).encode("utf-8"),
+            )
+            producer.flush(2.0)
+
+    return {
+        "pin_code": payload.pin_code,
+        "window_minutes": payload.window_minutes,
+        "ingested_at_utc": now_utc.isoformat(),
     }

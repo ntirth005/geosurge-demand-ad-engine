@@ -88,6 +88,16 @@ class EngineSettings(BaseSettings):
     google_ads_developer_token: str = ""
     google_ads_refresh_token: str = ""
 
+    # Optional multi-factor external signal APIs (auto-fallback to synthetic when blank)
+    cricketdata_api_key: str = ""
+    thesportsdb_api_key: str = ""
+    football_data_api_key: str = ""
+    tomtom_api_key: str = ""
+    here_api_key: str = ""
+    ticketmaster_api_key: str = ""
+    predicthq_api_token: str = ""
+    enable_osm_overpass_live: bool = False
+
     @property
     def async_database_url(self) -> str:
         """Return SQLAlchemy async database URL (converting postgres:// if supplied by PaaS)."""
