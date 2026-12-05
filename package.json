@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "python3 scripts/preview_server.py",
     "start": "python3 scripts/preview_server.py",
-    "build": "python3 -m py_compile scripts/preview_server.py shared/product_assortment.py shared/pos_adapters.py && python3 -c \"import scripts.preview_server\"",
-    "lint": "python3 -m unittest tests/test_multi_factor_assortment.py"
+    "build": "python3 -m py_compile scripts/preview_server.py scripts/preview_ui.py shared/product_assortment.py shared/strategic_planner.py shared/pos_adapters.py && python3 -c \"import scripts.preview_server\"",
+    "lint": "python3 -m unittest tests/test_multi_factor_assortment.py tests/test_strategic_planner.py"
   }
 }

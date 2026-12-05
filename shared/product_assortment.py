@@ -1713,9 +1713,86 @@ def score_product_ranges_for_pin(
             else:
                 marketing_action = "ORGANIC_ONLY"
 
+        # Determine dominant demand context for driver-aligned hero SKU & headline selection
+        if holiday_active:
+            active_driver = "FESTIVAL"
+        elif precip_mm >= 5.0:
+            active_driver = "RAIN"
+        elif sports_int >= 0.55:
+            active_driver = "SPORTS_MATCH"
+        elif us_aqi >= 180.0 and apparent_temp_c < 35.0:
+            active_driver = "AQI"
+        elif apparent_temp_c >= 34.0:
+            active_driver = "HEAT"
+        elif us_aqi >= 180.0:
+            active_driver = "AQI"
+        elif is_morning:
+            active_driver = "MORNING_RUSH"
+        elif congestion >= 0.65:
+            active_driver = "GRIDLOCK"
+        else:
+            active_driver = "BASELINE"
+
+        driver_preferred_subgroups: dict[str, set[str]] = {
+            "HEAT": {
+                "SUN_HEAT_PROTECTION",
+                "ICE_CREAM_TUBS_BARS",
+                "HYDRATION_ELECTROLYTES",
+                "COLD_BREW_PROTEIN_SHAKES",
+                "GUT_DIGESTIVE_RELIEF",
+                "DEO_WIPES_HYGIENE",
+            },
+            "RAIN": {
+                "CHAI_COFFEE_PREMIX",
+                "HOT_SNACKS_READY_MEALS",
+                "UMBRELLAS_WINDPROOF",
+                "RAINCOATS_PONCHOS",
+                "MOSQUITO_VECTOR_CARE",
+                "CHARGING_POWER_BACKUP",
+                "BATTERIES_LIGHTING",
+                "DISINFECTANTS_FLOOR_CARE",
+            },
+            "AQI": {
+                "RESPIRATORY_MASKS",
+                "PURIFIERS_FILTERS",
+                "STEAM_THROAT_RELIEF",
+                "DISINFECTANTS_FLOOR_CARE",
+                "CHAI_COFFEE_PREMIX",
+            },
+            "SPORTS_MATCH": {
+                "CHIPS_NACHOS_DIPS",
+                "ICE_PARTY_MIXERS",
+                "SODAS_MIXERS_ENERGY",
+                "HOT_SNACKS_READY_MEALS",
+                "DESSERTS_BITE_SWEETS",
+                "GUT_DIGESTIVE_RELIEF",
+            },
+            "FESTIVAL": {
+                "POOJA_RITUAL_KITS",
+                "SWEETS_CHOCOLATE_BOXES",
+                "GREETING_WRAP_PARTY",
+                "SHAVING_QUICK_GROOM",
+            },
+            "MORNING_RUSH": {
+                "CEREALS_OATS_GRANOLA",
+                "SPREADS_JAMS_HONEY",
+                "COLD_BREW_PROTEIN_SHAKES",
+                "DAIRY_BREAD_EGGS",
+            },
+            "GRIDLOCK": {
+                "COOKING_MEAL_KITS",
+                "DAIRY_BREAD_EGGS",
+                "DIAPERS_WIPES_BABY",
+                "AUDIO_MOBILE_ESSENTIALS",
+            },
+            "BASELINE": set(),
+        }
+        preferred_sgs = driver_preferred_subgroups.get(active_driver, set())
+
         hero_skus = sorted(
             in_stock_skus,
             key=lambda s: (
+                1 if s["sku_subgroup"] in preferred_sgs else 0,
                 1 if s["stock_status"] == "OVERSTOCK_NEAR_EXPIRY" else 0,
                 float(s["margin_pct"]),
                 int(s["available_qty"]),
