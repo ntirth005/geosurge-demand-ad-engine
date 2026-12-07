@@ -118,12 +118,50 @@ class TestStrategicPlanner(unittest.TestCase):
 
         plan = build_strategic_plan_for_pin(pin_eval=scored, now_utc=now)
         brief = plan["ad_brief"]
+        self.assertEqual(brief["decision_mode"], "LIVE_REAL_SIGNALS_ONLY")
+        self.assertIn(brief["primary_category"], ("RAINWEAR_UMBRELLA", "HOT_FOOD_BEVERAGE"))
+        self.assertGreater(brief["real_signal_score"], 50.0)
+        self.assertGreater(brief["expected_demand_lift_pct"], 0.0)
+        self.assertGreater(brief["recommended_budget_multiplier"], 1.0)
+        self.assertGreater(brief["budget_shift_pct"], 0)
+        self.assertGreater(brief["stock_buffer_pct"], 0)
+        self.assertGreater(len(brief["reallocation_pct_sources"]), 0)
         self.assertIn(brief["verdict"], ("LAUNCH_NOW", "SWAP_CREATIVE_THEN_LAUNCH"))
         self.assertGreater(brief["daily_budget_inr"], 0.0)
         self.assertAlmostEqual(sum(c["share_pct"] for c in brief["channel_mix"]), 100.0, delta=0.5)
         self.assertTrue(brief["bundle_offer"]["title"])
         self.assertGreater(brief["bundle_offer"]["offer_price_inr"], 0.0)
         self.assertGreater(len(brief["zero_sum_reallocation"]), 0)
+
+        # Verify transparent zero-sum budget reconciliation (Base + Shifted = Daily Total)
+        self.assertAlmostEqual(
+            brief["base_daily_budget_inr"] + brief["reallocated_budget_inr"],
+            brief["daily_budget_inr"],
+            delta=1.5,
+        )
+        total_trimmed = sum(r["reallocated_inr"] for r in brief["zero_sum_reallocation"])
+        self.assertAlmostEqual(total_trimmed, brief["reallocated_budget_inr"], delta=1.5)
+
+        # Verify 1-line Daily P&L waterfall reconciles cleanly
+        pnl = brief["pnl_breakdown"]
+        reconciled_profit = (
+            pnl["projected_revenue_inr"]
+            - pnl["projected_cogs_inr"]
+            - pnl["projected_promo_inr"]
+            - pnl["projected_rider_inr"]
+            - pnl["ad_spend_inr"]
+        )
+        self.assertAlmostEqual(reconciled_profit, pnl["net_profit_inr"], delta=2.0)
+        self.assertAlmostEqual(pnl["net_profit_inr"], brief["expected_net_profit_inr"], delta=2.0)
+        self.assertTrue(brief["variant_b_headline"])
+        self.assertNotEqual(brief["variant_b_headline"], brief["headline"])
+
+        # Verify supply readiness never contradicts overstock vs stockout warning on the hero category
+        primary_supply = next(
+            s for s in plan["supply_readiness"] if s["sku_category"] == brief["primary_category"]
+        )
+        if primary_supply["readiness_status"] in ("STOCKOUT_BLOCKED", "URGENT_PO_REQUIRED"):
+            self.assertNotIn("overstock", brief["why_now"].lower())
 
         # Verify 1-week and 1-month horizons surface forward catalysts (e.g. NYE in Dec 2026)
         week_1 = plan["horizons"]["week_1"]

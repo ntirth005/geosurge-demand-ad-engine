@@ -1517,6 +1517,10 @@ class ProductRangeRecommendation:
     recommended_bundles: list[dict[str, Any]]
     trending_queries: list[str]
     suggested_ad_headline: str
+    real_signal_score: float = 0.0
+    expected_demand_lift_pct: float = 0.0
+    recommended_budget_multiplier: float = 1.0
+    recommended_stock_buffer_pct: int = 0
 
 
 def score_product_ranges_for_pin(
@@ -1688,11 +1692,34 @@ def score_product_ranges_for_pin(
         # Subtle margin tie-breaker (high-margin categories earn +0..4 pts when in stock)
         margin_bonus = round(max(0.0, (avg_margin - 25.0) * 0.12), 2)
 
+        # Strictly real-external-signal score (0..100): weather/AQI, sports, traffic & real calendar/POIs ONLY.
+        # Synthetic clickstream, synthetic POS basket, and synthetic WMS stock/margin NEVER distort this score.
+        real_raw = weather_pts + sports_pts + traffic_pts + nearby_pts
+        real_signal_score = round(min(100.0, max(0.0, real_raw * 1.45)), 2)
+        expected_demand_lift_pct = round(max(0.0, (real_signal_score - 20.0) * 0.65), 1)
+        if real_signal_score >= 68.0:
+            rec_budget_mult = round(min(2.0, 1.35 + (real_signal_score - 68.0) * 0.015), 2)
+            rec_stock_buffer_pct = min(50, int(round(25 + (real_signal_score - 68.0) * 0.6)))
+        elif real_signal_score >= 45.0:
+            rec_budget_mult = round(1.15 + (real_signal_score - 45.0) * 0.008, 2)
+            rec_stock_buffer_pct = int(round(12 + (real_signal_score - 45.0) * 0.5))
+        else:
+            rec_budget_mult = 1.0
+            rec_stock_buffer_pct = 0
+
         if not in_stock_skus or available_units == 0:
             wms_gate = "SUPPRESSED_OUT_OF_STOCK"
             wms_pts = -100.0
             composite = 0.0
             marketing_action = "SUPPRESS_AD_OOS"
+            # Only zero out real_signal_score if a live/explicit WMS feed (not default synthetic) reported OOS
+            has_live_wms = any(
+                not str(s.get("data_source", "")).startswith("synthetic") for s in cat_skus
+            )
+            if has_live_wms:
+                real_signal_score = 0.0
+                expected_demand_lift_pct = 0.0
+                rec_budget_mult = 1.0
         else:
             if len(in_stock_skus) < len(cat_skus) and available_units < 30:
                 wms_gate = "THROTTLED_LOW_STOCK"
@@ -1854,10 +1881,14 @@ def score_product_ranges_for_pin(
                 recommended_bundles=bundles,
                 trending_queries=cat_queries,
                 suggested_ad_headline=headline,
+                real_signal_score=real_signal_score,
+                expected_demand_lift_pct=expected_demand_lift_pct,
+                recommended_budget_multiplier=rec_budget_mult,
+                recommended_stock_buffer_pct=rec_stock_buffer_pct,
             )
         )
 
-    recommendations.sort(key=lambda rec: (-rec.composite_score, -rec.avg_margin_pct, rec.sku_category))
+    recommendations.sort(key=lambda rec: (-rec.real_signal_score, -rec.composite_score, rec.sku_category))
     top_rec = recommendations[0] if recommendations else None
 
     return {

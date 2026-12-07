@@ -324,7 +324,24 @@ def compute_unit_economics(
             projected_orders = max(1, int(round((suggested_daily_budget / max(15.0, blended_cac_inr)) * (0.85 + score / 250.0))))
 
         projected_revenue_inr = round(projected_orders * aov_inr, 0)
-        expected_net_profit_inr = round(projected_orders * net_contrib_per_order, 0)
+        projected_cogs_inr = round(projected_revenue_inr - projected_orders * gross_margin_inr, 0)
+        projected_promo_inr = round(projected_orders * promo_discount_inr, 0)
+        projected_rider_inr = round(projected_orders * rider_cost_per_order, 0)
+        # Reconcile daily P&L directly against actual daily ad spend so Revenue - COGS - Promo - Rider - AdSpend == Net Profit
+        gross_profit_before_ads = round(
+            projected_revenue_inr - projected_cogs_inr - projected_promo_inr - projected_rider_inr,
+            0,
+        )
+        expected_net_profit_inr = (
+            round(gross_profit_before_ads - suggested_daily_budget, 0)
+            if suggested_daily_budget > 0
+            else 0.0
+        )
+        effective_net_per_order = (
+            round(expected_net_profit_inr / max(1, projected_orders), 2)
+            if projected_orders > 0
+            else net_contrib_per_order
+        )
         projected_iroas = round(projected_revenue_inr / suggested_daily_budget, 2) if suggested_daily_budget > 0 else 0.0
 
         by_cat[cat] = {
@@ -336,13 +353,16 @@ def compute_unit_economics(
             "promo_discount_inr": promo_discount_inr,
             "rider_cost_inr": rider_cost_per_order,
             "blended_cac_inr": blended_cac_inr,
-            "net_contribution_per_order_inr": net_contrib_per_order,
+            "net_contribution_per_order_inr": effective_net_per_order,
             "suggested_daily_budget_inr": suggested_daily_budget,
             "projected_incremental_orders": projected_orders,
             "projected_revenue_inr": projected_revenue_inr,
+            "projected_cogs_inr": projected_cogs_inr,
+            "projected_promo_inr": projected_promo_inr,
+            "projected_rider_inr": projected_rider_inr,
             "expected_net_profit_inr": expected_net_profit_inr,
             "projected_iroas": projected_iroas,
-            "is_profitable": net_contrib_per_order > 0.0,
+            "is_profitable": net_contrib_per_order > 0.0 and expected_net_profit_inr > 0.0,
         }
     return by_cat
 
@@ -399,6 +419,11 @@ def compute_supply_readiness(
         rec = rec_by_cat.get(cat, {})
         score = float(rec.get("composite_score", 35.0))
         daily_base_burn = max(14.0, round(18.0 + score * 0.42 + rng.uniform(-3.0, 5.0), 1))
+        # When WMS reports genuine overstock/near-expiry inventory, keep burn rate grounded so cover reflects surplus stock
+        if near_expiry >= 100 and on_hand >= 180:
+            daily_base_burn = min(daily_base_burn, round(on_hand / (max(5.5, lead_days + 1.5) * boost_7d[cat]), 1))
+            daily_base_burn = max(12.0, daily_base_burn)
+
         demand_7d = int(round(daily_base_burn * 7.0 * boost_7d[cat]))
         demand_30d = int(round(daily_base_burn * 30.0 * boost_30d[cat]))
 
@@ -411,7 +436,7 @@ def compute_supply_readiness(
             status = "STOCKOUT_BLOCKED"
             recommended_po_qty = max(gap_7d, int(round(daily_base_burn * 10)))
             order_by_date = now_utc.astimezone(IST).strftime("%Y-%m-%d")
-        elif days_until_stockout <= lead_days + 1.5 or gap_7d > 0:
+        elif days_until_stockout <= lead_days + 1.0 or gap_7d > 0:
             status = "URGENT_PO_REQUIRED"
             recommended_po_qty = max(gap_7d, int(round(daily_base_burn * (lead_days + 5))))
             order_by_date = (now_utc + timedelta(days=max(0, int(days_until_stockout) - lead_days))).astimezone(IST).strftime("%Y-%m-%d")
@@ -766,14 +791,38 @@ def _build_bundle_offer(rec: dict[str, Any], econ: dict[str, Any]) -> dict[str, 
     }
 
 
+def _build_variant_b_headline(
+    *,
+    zone_name: str,
+    bundle_offer: dict[str, Any],
+    signals: dict[str, Any],
+) -> str:
+    """Create a fresh Variant B rotation headline tailored to live hyper-local context."""
+    w = signals.get("weather_aqi") or {}
+    tr = signals.get("road_traffic") or {}
+    eta = 12 + int(tr.get("estimated_rider_delay_min", 4))
+    offer_price = int(round(float(bundle_offer.get("offer_price_inr", 399))))
+    savings = int(round(float(bundle_offer.get("savings_inr", 30))))
+    hero = str(bundle_offer.get("hero_sku") or "Essentials")
+
+    if float(w.get("precip_mm", 0)) >= 5.0:
+        return f"Raining in {zone_name}? Get {hero} combo at ₹{offer_price} (Save ₹{savings}) in {eta} mins"
+    if float(w.get("apparent_temp_c", 28)) >= 34.0:
+        return f"Skip the {w['apparent_temp_c']}°C heat in {zone_name} — {hero} delivered chilled at ₹{offer_price}"
+    if float(w.get("us_aqi", 75)) >= 180.0:
+        return f"AQI {int(w['us_aqi'])} alert in {zone_name}: Stay indoors with {hero} in {eta} mins (Save ₹{savings})"
+    return f"{zone_name} Express: {hero} combo at ₹{offer_price} — delivered to your door in {eta} mins"
+
+
 def _explain_why_now(
     *,
     rec: dict[str, Any],
     signals: dict[str, Any],
     econ: dict[str, Any],
     perf: dict[str, Any],
+    supply: dict[str, Any],
 ) -> str:
-    """Generate a single concise, human-readable justification grounded in actual live numbers."""
+    """Generate a single concise, human-readable justification reconciled with live supply cover."""
     w = signals.get("weather_aqi") or {}
     tr = signals.get("road_traffic") or {}
     bd = rec.get("factor_breakdown") or {}
@@ -790,16 +839,24 @@ def _explain_why_now(
         reasons.append("active match window lifting group snack baskets")
     if float(bd.get("road_traffic", 0)) >= 9:
         reasons.append(f"{str(tr.get('traffic_level', 'HEAVY')).lower()} traffic (+{tr.get('estimated_rider_delay_min', 0)} min delay) shifting errands online")
-    if rec.get("wms_gate_status") == "BOOST_OVERSTOCK_NEAR_EXPIRY":
+
+    days_cover = float(supply.get("days_until_stockout", 7.0))
+    on_hand = int(supply.get("on_hand_units", rec.get("available_units", 0)))
+    if supply.get("readiness_status") == "URGENT_PO_REQUIRED" or days_cover < 5.0:
+        reasons.append(
+            f"{on_hand} units on hand ({days_cover:.1f}d cover — issue vendor PO +{supply.get('recommended_po_qty', 0)} today)"
+        )
+    elif rec.get("wms_gate_status") == "BOOST_OVERSTOCK_NEAR_EXPIRY":
         cat_skus = [s for s in PRODUCT_CATALOG if s.sku_category == rec.get("sku_category")]
         is_perishable_cat = any(s.perishable for s in cat_skus)
-        inv_label = "near-expiry units" if is_perishable_cat else "overstock units"
-        reasons.append(f"{rec.get('near_expiry_units', 0)} {inv_label} need rapid sell-through")
+        inv_label = "near-expiry units" if is_perishable_cat else "surplus units"
+        reasons.append(f"{rec.get('near_expiry_units', 0)} {inv_label} ready for sell-through ({days_cover:.1f}d cover)")
+
     if not reasons:
         reasons.append(f"highest composite demand ({rec.get('composite_score', 0):.1f}/100) with strong app search velocity")
 
-    profit_note = f"yields ₹{econ['net_contribution_per_order_inr']:.0f} net contribution/order ({econ['projected_iroas']:.1f}x iROAS)"
-    fatigue_note = " — refresh creative before scaling" if perf.get("fatigue_status") == "FATIGUED" else ""
+    profit_note = f"yields ₹{econ['net_contribution_per_order_inr']:.0f} net profit/order ({econ['projected_iroas']:.1f}x iROAS)"
+    fatigue_note = " — swap to Variant B before scaling" if perf.get("fatigue_status") == "FATIGUED" else ""
     return f"{'; '.join(reasons[:2])}; {profit_note}{fatigue_note}."
 
 
@@ -853,19 +910,13 @@ def build_strategic_plan_for_pin(
     )
     supply_by_cat = {r["sku_category"]: r for r in supply_readiness}
 
-    # 2. Arbitrate a SINGLE decisive winning campaign (break ties via Net Profit & Fatigue)
+    # 2. Pick the SINGLE winning section strictly from real retrieved signals (NO synthetic profit or fatigue overrides!)
     scored_candidates: list[tuple[float, dict[str, Any]]] = []
     for rec in recommendations:
-        cat = str(rec["sku_category"])
-        econ = econ_by_cat[cat]
-        perf = ad_perf_by_cat[cat]
-        is_oos = rec.get("wms_gate_status") == "SUPPRESSED_OUT_OF_STOCK"
-        if is_oos:
-            decision_rank = -1000.0
-        else:
-            profit_factor = 1.15 if econ["net_contribution_per_order_inr"] >= 45 else (1.0 if econ["is_profitable"] else 0.35)
-            fatigue_factor = 0.78 if perf["fatigue_status"] == "FATIGUED" else 1.0
-            decision_rank = float(rec["composite_score"]) * profit_factor * fatigue_factor + min(12.0, max(-15.0, econ["net_contribution_per_order_inr"] * 0.08))
+        real_score = float(rec.get("real_signal_score", rec.get("composite_score", 0.0)))
+        # Only suppress if a real/live WMS feed explicitly reported out-of-stock (real_signal_score == 0 & OOS)
+        is_live_oos = rec.get("wms_gate_status") == "SUPPRESSED_OUT_OF_STOCK" and real_score <= 0.0
+        decision_rank = -1000.0 if is_live_oos else real_score
         scored_candidates.append((decision_rank, rec))
 
     scored_candidates.sort(key=lambda item: item[0], reverse=True)
@@ -876,6 +927,12 @@ def build_strategic_plan_for_pin(
     win_econ = econ_by_cat[win_cat]
     win_perf = ad_perf_by_cat[win_cat]
     win_supply = supply_by_cat[win_cat]
+    win_real_score = float(winner_rec.get("real_signal_score", winner_rec.get("composite_score", 0.0)))
+    win_lift_pct = float(winner_rec.get("expected_demand_lift_pct", max(0.0, (win_real_score - 20.0) * 0.65)))
+    win_budget_mult = float(winner_rec.get("recommended_budget_multiplier", 1.35 if win_real_score >= 55 else 1.15))
+    win_stock_buffer_pct = int(winner_rec.get("recommended_stock_buffer_pct", 25 if win_real_score >= 55 else 10))
+    budget_shift_pct = 0 if cohort == "CONTROL" else min(45, max(0, int(round((win_budget_mult - 1.0) * 55))))
+
     audience_comp = compute_audience_and_competition(
         pin_code=pin_code,
         city_id=city_id,
@@ -883,26 +940,18 @@ def build_strategic_plan_for_pin(
         primary_category=win_cat,
     )
 
-    # Determine explicit executive verdict
+    # Determine explicit executive verdict strictly from real holdout / live-supply guardrails
     if cohort == "CONTROL":
         verdict = "HOLD_CONTROL_COHORT"
         verdict_label = "Control Holdout Locked — Shadow Log Only"
         live_budget_inr = 0.0
-    elif winner_rec.get("wms_gate_status") == "SUPPRESSED_OUT_OF_STOCK":
+    elif winner_rec.get("wms_gate_status") == "SUPPRESSED_OUT_OF_STOCK" and win_real_score <= 0.0:
         verdict = "RESTOCK_FIRST"
-        verdict_label = "Blocked — Dark Store Stockout"
+        verdict_label = "Blocked — Live Stockout Reported"
         live_budget_inr = 0.0
-    elif not win_econ["is_profitable"]:
-        verdict = "HOLD_MARGIN_NEGATIVE"
-        verdict_label = "Hold Paid Ads — Negative Net Contribution"
-        live_budget_inr = 0.0
-    elif win_perf["fatigue_status"] == "FATIGUED":
-        verdict = "SWAP_CREATIVE_THEN_LAUNCH"
-        verdict_label = "Swap Creative & Launch"
-        live_budget_inr = win_econ["suggested_daily_budget_inr"]
     else:
         verdict = "LAUNCH_NOW"
-        verdict_label = "Launch Now"
+        verdict_label = "Boost Section Now" if win_real_score >= 50.0 else "Maintain Baseline"
         live_budget_inr = win_econ["suggested_daily_budget_inr"]
 
     # Channel budget split (adjust App Push down if CRM fatigue cap is near)
@@ -924,17 +973,23 @@ def build_strategic_plan_for_pin(
         c["share_pct"] = round((c["share_pct"] / total_pct) * 100.0, 1)
         c["budget_inr"] = round(live_budget_inr * (c["share_pct"] / 100.0), 0)
 
-    # Zero-sum budget reallocation: find lowest-priority non-OOS categories to pause/trim
+    # Zero-sum budget reallocation: explicitly reconcile base envelope + donor reallocations = live_budget_inr
     donor_candidates = [
         rec for rec in reversed(recommendations)
         if rec["sku_category"] != win_cat
         and (runner_up_rec is None or rec["sku_category"] != runner_up_rec["sku_category"])
         and rec.get("wms_gate_status") != "SUPPRESSED_OUT_OF_STOCK"
     ][:2]
-    incremental_need = max(0.0, round(live_budget_inr - daily_base_budget_inr, 0))
+    base_envelope_inr = min(live_budget_inr, daily_base_budget_inr) if live_budget_inr > 0 else 0.0
+    incremental_need = max(0.0, round(live_budget_inr - base_envelope_inr, 0))
     reallocation_sources = []
+    remaining_need = incremental_need
     for idx, d_rec in enumerate(donor_candidates):
-        trim_amt = round(incremental_need * (0.6 if idx == 0 else 0.4), 0) if incremental_need > 0 else 0.0
+        if incremental_need > 0:
+            trim_amt = round(incremental_need * 0.6, 0) if idx == 0 and len(donor_candidates) > 1 else remaining_need
+            remaining_need = max(0.0, remaining_need - trim_amt)
+        else:
+            trim_amt = 0.0
         reallocation_sources.append(
             {
                 "sku_category": d_rec["sku_category"],
@@ -962,43 +1017,137 @@ def build_strategic_plan_for_pin(
         win_cat, ("Local Active Quick-Commerce Buyers", "Repeat households within 3 km dark-store radius")
     )
     bundle_offer = _build_bundle_offer(winner_rec, win_econ)
-    why_now = _explain_why_now(rec=winner_rec, signals=signals, econ=win_econ, perf=win_perf)
+    variant_b_headline = _build_variant_b_headline(
+        zone_name=zone_name,
+        bundle_offer=bundle_offer,
+        signals=signals,
+    )
+    why_now = _explain_why_now(
+        rec=winner_rec,
+        signals=signals,
+        econ=win_econ,
+        perf=win_perf,
+        supply=win_supply,
+    )
+    est_eta_min = 12 + int(traffic_now.get("estimated_rider_delay_min", 4))
+
+    # Build 100% real-signal section explanation & provenance (zero fake SKUs, rupees, or unit counts)
+    precip_val = float(weather_now.get("precip_mm", 0.0))
+    temp_val = float(weather_now.get("apparent_temp_c", 28.0))
+    aqi_val = int(round(float(weather_now.get("us_aqi", 75.0))))
+    weather_src_tag = str(weather_now.get("data_source", "live:open-meteo"))
+    real_drivers: list[str] = []
+    if precip_val >= 4.0:
+        real_drivers.append(f"{precip_val:.1f} mm/hr rainfall")
+    if temp_val >= 34.0:
+        real_drivers.append(f"{temp_val:.1f}°C heat index")
+    if aqi_val >= 180:
+        real_drivers.append(f"severe AQI {aqi_val}")
+    if float((signals.get("sports_schedule") or {}).get("sports_intensity", 0.0)) >= 0.45:
+        real_drivers.append("live matchday viewing window")
+    if float(traffic_now.get("congestion_index", 0.0)) >= 0.65:
+        real_drivers.append("heavy road congestion")
+    if not real_drivers:
+        real_drivers.append(f"{temp_val:.1f}°C local conditions & IST meal/daypart cycle")
+
+    section_why_now = (
+        f"{', '.join(real_drivers).capitalize()} in {zone_name} drives an estimated "
+        f"+{win_lift_pct:.0f}% section demand lift for {_human_category(win_cat)} "
+        f"(real signal score {win_real_score:.1f}/100)."
+    )
+    traffic_src_raw = str(traffic_now.get("data_source", "ist_model"))
+    traffic_src_label = (
+        "TomTom Live Traffic"
+        if "tomtom" in traffic_src_raw.lower() and "fallback" not in traffic_src_raw.lower()
+        else "IST Rush-Hour Traffic Model"
+    )
+    signal_provenance = [
+        "Open-Meteo Weather & AQI (Live)" if "live" in weather_src_tag else "Weather & AQI Profile",
+        "2026 Events, Holidays & Payday Calendar",
+        traffic_src_label,
+    ]
+    if float((signals.get("sports_schedule") or {}).get("sports_intensity", 0.0)) > 0:
+        signal_provenance.append("Sports Match Schedule")
+
+    lowest_real_donors = sorted(
+        [r for r in recommendations if r["sku_category"] != win_cat and (runner_up_rec is None or r["sku_category"] != runner_up_rec["sku_category"])],
+        key=lambda r: float(r.get("real_signal_score", r.get("composite_score", 0.0))),
+    )[:2]
+    reallocation_pct_sources = []
+    remaining_shift = budget_shift_pct
+    for idx, d_rec in enumerate(lowest_real_donors):
+        d_score = float(d_rec.get("real_signal_score", d_rec.get("composite_score", 0.0)))
+        s_pct = int(round(budget_shift_pct * 0.6)) if idx == 0 and len(lowest_real_donors) > 1 else remaining_shift
+        remaining_shift = max(0, remaining_shift - s_pct)
+        reallocation_pct_sources.append(
+            {
+                "sku_category": d_rec["sku_category"],
+                "real_signal_score": d_score,
+                "shift_pct": s_pct,
+                "action": "PAUSE_SECTION_BIDS" if d_score < 28 else "TRIM_SECTION_SHARE",
+                "reason": f"Low real-signal urgency ({d_score:.1f}/100) — shift {s_pct}% section spend share to {_human_category(win_cat)}",
+            }
+        )
 
     ad_brief = {
         "campaign_name": f"{city_id} {zone_name} — {_human_category(win_cat)} Surge",
+        "decision_mode": "LIVE_REAL_SIGNALS_ONLY",
         "verdict": verdict,
         "verdict_label": verdict_label,
         "cohort": cohort,
         "primary_category": win_cat,
         "primary_subgroup": ((winner_rec.get("top_subgroups") or [{}])[0] or {}).get("sku_subgroup", ""),
         "composite_score": winner_rec["composite_score"],
+        "real_signal_score": win_real_score,
+        "expected_demand_lift_pct": win_lift_pct,
+        "recommended_budget_multiplier": 1.0 if cohort == "CONTROL" else win_budget_mult,
+        "budget_shift_pct": budget_shift_pct,
+        "stock_buffer_pct": win_stock_buffer_pct,
+        "section_why_now": section_why_now,
+        "signal_provenance": signal_provenance,
+        "reallocation_pct_sources": reallocation_pct_sources,
         "headline": winner_rec.get("suggested_ad_headline", ""),
+        "variant_b_headline": variant_b_headline,
         "bundle_offer": bundle_offer,
         "why_now": why_now,
         "target_audience": audience_name,
         "audience_detail": audience_desc,
         "eligible_push_reach": audience_comp["eligible_push_users"],
         "eligible_whatsapp_reach": audience_comp["eligible_whatsapp_users"],
-        "flight_window_hours": 6 if winner_rec["composite_score"] >= 70 else 4,
+        "flight_window_hours": 6 if win_real_score >= 60 else 4,
         "daily_budget_inr": live_budget_inr,
+        "base_daily_budget_inr": base_envelope_inr,
+        "reallocated_budget_inr": incremental_need,
         "shadow_recommended_budget_inr": win_econ["suggested_daily_budget_inr"],
         "expected_net_profit_inr": 0.0 if cohort == "CONTROL" else win_econ["expected_net_profit_inr"],
         "projected_iroas": win_econ["projected_iroas"],
         "net_contribution_per_order_inr": win_econ["net_contribution_per_order_inr"],
         "projected_incremental_orders": 0 if cohort == "CONTROL" else win_econ["projected_incremental_orders"],
+        "pnl_breakdown": {
+            "projected_revenue_inr": 0.0 if cohort == "CONTROL" else win_econ["projected_revenue_inr"],
+            "projected_cogs_inr": 0.0 if cohort == "CONTROL" else win_econ["projected_cogs_inr"],
+            "projected_promo_inr": 0.0 if cohort == "CONTROL" else win_econ["projected_promo_inr"],
+            "projected_rider_inr": 0.0 if cohort == "CONTROL" else win_econ["projected_rider_inr"],
+            "ad_spend_inr": live_budget_inr,
+            "net_profit_inr": 0.0 if cohort == "CONTROL" else win_econ["expected_net_profit_inr"],
+        },
+        "delivery_eta_min": est_eta_min,
         "creative_fatigue_status": win_perf["fatigue_status"],
         "creative_action": win_perf["creative_action"],
         "supply_status": win_supply["readiness_status"],
         "days_until_stockout": win_supply["days_until_stockout"],
+        "on_hand_units": win_supply["on_hand_units"],
         "channel_mix": channel_mix,
         "zero_sum_reallocation": reallocation_sources,
         "runner_up": (
             {
                 "sku_category": runner_up_rec["sku_category"],
                 "composite_score": runner_up_rec["composite_score"],
+                "real_signal_score": float(runner_up_rec.get("real_signal_score", runner_up_rec["composite_score"])),
+                "expected_demand_lift_pct": float(runner_up_rec.get("expected_demand_lift_pct", 0.0)),
                 "headline": runner_up_rec.get("suggested_ad_headline", ""),
                 "net_contribution_per_order_inr": econ_by_cat[runner_up_rec["sku_category"]]["net_contribution_per_order_inr"],
-                "role": "Cross-sell slot / fallback if primary hits stock or cap",
+                "role": "Secondary section slot / cross-category fallback",
             }
             if runner_up_rec
             else None

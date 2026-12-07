@@ -2,11 +2,29 @@
   "name": "geosurge-demand-ad-engine",
   "version": "1.0.0",
   "private": true,
-  "description": "GeoSurge Hyper-Local Demand & 7-Factor Product Assortment Preview Server",
+  "type": "module",
+  "description": "GeoSurge Hyper-Local Demand Forecasting, Strategic Ad Planner & Automated Ad-Trigger Command Center",
   "scripts": {
-    "dev": "python3 scripts/preview_server.py",
-    "start": "python3 scripts/preview_server.py",
-    "build": "python3 -m py_compile scripts/preview_server.py scripts/preview_ui.py shared/product_assortment.py shared/strategic_planner.py shared/pos_adapters.py && python3 -c \"import scripts.preview_server\"",
-    "lint": "python3 -m unittest tests/test_multi_factor_assortment.py tests/test_strategic_planner.py"
+    "dev": "tsx server.ts",
+    "start": "node server.ts",
+    "build": "vite build",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "express": "^5.3.0",
+    "lucide-react": "^1.88.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "recharts": "^3.11.3",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
   }
 }

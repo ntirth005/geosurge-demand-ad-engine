@@ -20,6 +20,7 @@ from shared.product_assortment import (
     get_nearby_pois_and_events,
     score_product_ranges_for_pin,
 )
+from shared.strategic_planner import build_strategic_plan_for_pin
 
 logger = logging.getLogger("geosurge.engine.assortment")
 
@@ -228,8 +229,24 @@ def evaluate_pin_assortment(
     result["zone_name"] = pin_meta["zone_name"]
     result["cohort"] = pin_meta["cohort"]
     result["demand_spike_score"] = round(float(row.get("spike_score", 0.0)), 2)
+    result["signals"]["weather_aqi"]["data_source"] = "live:docker_open_meteo" if score_row else "fallback:city_profile"
+    plan_input = dict(result)
+    plan_input["wms_inventory_skus"] = wms_rows
+    plan = build_strategic_plan_for_pin(pin_eval=plan_input, now_utc=ref)
+    brief = plan["ad_brief"]
+    result["strategic_verdict"] = brief["verdict"]
+    result["strategic_primary_category"] = brief["primary_category"]
+    result["real_signal_score"] = brief["real_signal_score"]
+    result["expected_demand_lift_pct"] = brief["expected_demand_lift_pct"]
+    result["recommended_budget_multiplier"] = brief["recommended_budget_multiplier"]
+    result["budget_shift_pct"] = brief["budget_shift_pct"]
+    result["stock_buffer_pct"] = brief["stock_buffer_pct"]
+    result["primary_offer_title"] = brief["bundle_offer"]["title"]
+    result["daily_budget_inr"] = brief["daily_budget_inr"]
+    result["expected_net_profit_inr"] = brief["expected_net_profit_inr"]
     if include_full_wms:
         result["wms_inventory_skus"] = wms_rows
+        result["strategic_plan"] = plan
     return result
 
 

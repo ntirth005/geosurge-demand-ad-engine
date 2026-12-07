@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
 
 # Ensure repo root is importable regardless of working directory
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -83,12 +84,78 @@ def _get_live_clickstream(pin_code: str) -> dict[str, Any] | None:
         return payload
 
 
-def _get_weather_for_pin(pin_code: str, city_id: str) -> dict[str, float]:
+_LIVE_WEATHER_CACHE: tuple[float, dict[str, dict[str, Any]]] | None = None
+_WEATHER_CACHE_TTL_SEC = 600.0
+
+
+def _fetch_live_open_meteo_all_pins() -> dict[str, dict[str, Any]]:
+    """Fetch real current weather & US AQI for all 30 Indian pins from Open-Meteo (free, no key)."""
+    global _LIVE_WEATHER_CACHE
+    now_ts = time.time()
+    with _LOCK:
+        if _LIVE_WEATHER_CACHE and (now_ts - _LIVE_WEATHER_CACHE[0]) < _WEATHER_CACHE_TTL_SEC:
+            return _LIVE_WEATHER_CACHE[1]
+
+    pins = load_pincodes()
+    lats = ",".join(f"{float(p['lat']):.4f}" for p in pins)
+    lons = ",".join(f"{float(p['lon']):.4f}" for p in pins)
+    wx_url = (
+        "https://api.open-meteo.com/v1/forecast"
+        f"?latitude={lats}&longitude={lons}"
+        "&current=precipitation,apparent_temperature"
+        "&timezone=UTC"
+    )
+    aqi_url = (
+        "https://air-quality-api.open-meteo.com/v1/air-quality"
+        f"?latitude={lats}&longitude={lons}"
+        "&current=us_aqi"
+        "&timezone=UTC"
+    )
+
+    fetched: dict[str, dict[str, Any]] = {}
+    try:
+        wx_req = Request(wx_url, headers={"User-Agent": "GeoSurge/1.0"})
+        with urlopen(wx_req, timeout=3.5) as resp:
+            wx_payload = json.loads(resp.read().decode("utf-8"))
+        wx_list = wx_payload if isinstance(wx_payload, list) else [wx_payload]
+
+        aqi_list: list[dict[str, Any]] = []
+        try:
+            aqi_req = Request(aqi_url, headers={"User-Agent": "GeoSurge/1.0"})
+            with urlopen(aqi_req, timeout=3.5) as resp:
+                aqi_payload = json.loads(resp.read().decode("utf-8"))
+            aqi_list = aqi_payload if isinstance(aqi_payload, list) else [aqi_payload]
+        except Exception:
+            aqi_list = []
+
+        for idx, pin in enumerate(pins):
+            code = str(pin["pin_code"])
+            cur_wx = (wx_list[idx].get("current") or {}) if idx < len(wx_list) else {}
+            cur_aqi = (aqi_list[idx].get("current") or {}) if idx < len(aqi_list) else {}
+            fetched[code] = {
+                "precip_mm": round(float(cur_wx.get("precipitation") or 0.0), 2),
+                "apparent_temp_c": round(float(cur_wx.get("apparent_temperature") or 28.0), 1),
+                "us_aqi": round(float(cur_aqi.get("us_aqi") or 75.0), 0),
+                "data_source": "live:open-meteo",
+            }
+        with _LOCK:
+            _LIVE_WEATHER_CACHE = (now_ts, fetched)
+        return fetched
+    except Exception:
+        return {}
+
+
+def _get_weather_for_pin(pin_code: str, city_id: str) -> dict[str, Any]:
     with _LOCK:
         custom = _WEATHER_OVERRIDES.get(pin_code)
         if custom:
-            return dict(custom)
-    return dict(DEFAULT_WEATHER_BY_CITY.get(city_id, {"precip_mm": 2.0, "apparent_temp_c": 30.0, "us_aqi": 95.0}))
+            return {**custom, "data_source": "simulated:manual_override"}
+    live_map = _fetch_live_open_meteo_all_pins()
+    if pin_code in live_map:
+        return dict(live_map[pin_code])
+    fallback = dict(DEFAULT_WEATHER_BY_CITY.get(city_id, {"precip_mm": 2.0, "apparent_temp_c": 30.0, "us_aqi": 95.0}))
+    fallback["data_source"] = "fallback:city_profile"
+    return fallback
 
 
 def _evaluate_pin(
@@ -126,6 +193,7 @@ def _evaluate_pin(
     result["cohort"] = meta["cohort"]
     result["lat"] = meta["lat"]
     result["lon"] = meta["lon"]
+    result["signals"]["weather_aqi"]["data_source"] = str(weather.get("data_source", "fallback:city_profile"))
     if include_skus:
         result["wms_inventory_skus"] = effective_wms
 
@@ -135,6 +203,12 @@ def _evaluate_pin(
         plan = build_strategic_plan_for_pin(pin_eval=plan_input, now_utc=now_utc)
         brief = plan["ad_brief"]
         result["strategic_verdict"] = brief["verdict"]
+        result["strategic_primary_category"] = brief["primary_category"]
+        result["real_signal_score"] = brief["real_signal_score"]
+        result["expected_demand_lift_pct"] = brief["expected_demand_lift_pct"]
+        result["recommended_budget_multiplier"] = brief["recommended_budget_multiplier"]
+        result["budget_shift_pct"] = brief["budget_shift_pct"]
+        result["stock_buffer_pct"] = brief["stock_buffer_pct"]
         result["primary_offer_title"] = brief["bundle_offer"]["title"]
         result["daily_budget_inr"] = brief["daily_budget_inr"]
         result["expected_net_profit_inr"] = brief["expected_net_profit_inr"]
