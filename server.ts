@@ -86,7 +86,7 @@ async function tryProxyRequest(
         req.method !== 'GET' && req.method !== 'HEAD'
           ? JSON.stringify(req.body ?? {})
           : undefined,
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(12000),
     });
     const text = await upstream.text();
     res.status(upstream.status);

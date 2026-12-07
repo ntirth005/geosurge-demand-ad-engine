@@ -41,6 +41,14 @@ from shared.product_assortment import (  # noqa: E402
     generate_synthetic_wms_inventory,
     score_product_ranges_for_pin,
 )
+from shared.seven_pillar_runtime import (  # noqa: E402
+    SIMULATION_PRESETS,
+    evaluate_seven_pillar_for_pin,
+    inject_simulated_signal,
+    refresh_live_web_signals,
+    reset_simulated_signals,
+)
+from shared.signal_envelope import CONNECTOR_REGISTRY  # noqa: E402
 from shared.strategic_planner import (  # noqa: E402
     ALL_DATA_SOURCES,
     build_strategic_plan_for_pin,
@@ -220,29 +228,44 @@ def _evaluate_pin(
 def _data_sources_payload() -> list[dict[str, Any]]:
     has_live_wms = bool(_WMS_OVERRIDES)
     has_live_click = bool(_CLICKSTREAM_OVERRIDES)
+    connector_by_factor = {
+        "weather_aqi": "geosurge-connector-weather",
+        "sports_schedule": "geosurge-connector-sports",
+        "road_traffic": "geosurge-connector-traffic",
+        "wms_inventory": "geosurge-connector-wms",
+        "pos_market_basket": "geosurge-connector-pos",
+        "app_clickstream": "geosurge-connector-clickstream",
+        "nearby_events_pois": "geosurge-connector-pois",
+        "forward_weather_calendar": "geosurge-connector-events",
+        "unit_economics_ledger": "geosurge-connector-market-pulse",
+        "supply_chain_leadtime": "geosurge-connector-wms",
+        "civic_disruption": "geosurge-connector-civic-news",
+        "search_trends": "geosurge-connector-search-trends",
+    }
     out: list[dict[str, Any]] = []
     for src in ALL_DATA_SOURCES:
         item = dict(src)
         env_keys = src.get("env_keys") or []
         fid = src["factor_id"]
+        item["connector_container"] = connector_by_factor.get(fid, "geosurge-connector-events")
         if fid == "weather_aqi":
-            item["active_mode"] = "LIVE_FREE_NO_KEY (Open-Meteo)"
+            item["active_mode"] = "LIVE_FREE_NO_KEY (Open-Meteo 6h+7d)"
         elif fid == "forward_weather_calendar":
             item["active_mode"] = "LIVE_CALENDAR_PLUS_16D_OUTLOOK"
         elif fid == "wms_inventory":
-            item["active_mode"] = "LIVE_WEBHOOK_OVERRIDE" if has_live_wms else "SYNTHETIC_DARK_STORE_WMS"
+            item["active_mode"] = "LIVE_WEBHOOK_OVERRIDE" if has_live_wms else "ISOLATED_CONTAINER_WMS"
         elif fid == "app_clickstream":
-            item["active_mode"] = "LIVE_WEBHOOK_OVERRIDE" if has_live_click else "SYNTHETIC_CLICKSTREAM"
+            item["active_mode"] = "LIVE_WEBHOOK_OVERRIDE" if has_live_click else "ISOLATED_CONTAINER_CLICKSTREAM"
         elif fid == "pos_market_basket":
-            item["active_mode"] = "SYNTHETIC_1P_BASKET_MINER"
+            item["active_mode"] = "ISOLATED_CONTAINER_POS_STREAM"
         elif fid == "unit_economics_ledger":
-            item["active_mode"] = "LIVE_CATALOG_PLUS_TRAFFIC_COST"
+            item["active_mode"] = "LIVE_CATALOG_PLUS_MARKET_PULSE"
         elif fid == "supply_chain_leadtime":
             item["active_mode"] = "LIVE_WMS_PLUS_PO_FORECASTER"
         elif env_keys and any(os.getenv(k, "").strip() for k in env_keys):
             item["active_mode"] = "LIVE_API_CONFIGURED"
         else:
-            item["active_mode"] = "SYNTHETIC_CURATED_FALLBACK"
+            item["active_mode"] = "LIVE_RSS_OR_CAUSAL_FALLBACK"
         out.append(item)
     return out
 
@@ -298,6 +321,7 @@ class GeoSurgePreviewHandler(BaseHTTPRequestHandler):
                         "categories": len(SKU_CATEGORIES),
                         "subgroups": len(SKU_SUBGROUPS),
                         "data_sources": len(ALL_DATA_SOURCES),
+                        "isolated_connectors": len(CONNECTOR_REGISTRY),
                         "timestamp_utc": datetime.now(UTC).isoformat(),
                     }
                 )
@@ -305,6 +329,16 @@ class GeoSurgePreviewHandler(BaseHTTPRequestHandler):
 
             if path == "/api/v1/assortment/data-sources":
                 self._send_json(_data_sources_payload())
+                return
+
+            if path == "/api/v1/assortment/connectors":
+                self._send_json(
+                    {
+                        "connector_count": len(CONNECTOR_REGISTRY),
+                        "connectors": list(CONNECTOR_REGISTRY),
+                        "simulation_presets": list(SIMULATION_PRESETS),
+                    }
+                )
                 return
 
             if path == "/api/v1/assortment/catalog":
@@ -346,6 +380,23 @@ class GeoSurgePreviewHandler(BaseHTTPRequestHandler):
                 self._send_json({"city_id": city_id, "count": len(items), "items": items})
                 return
 
+            if path.startswith("/api/v1/assortment/seven-pillar/"):
+                pin_code = path.rsplit("/", 1)[-1].strip()
+                by_code = load_pincodes_by_code()
+                if pin_code not in by_code:
+                    raise KeyError(f"Unknown pin_code: {pin_code}")
+                city_id = str(by_code[pin_code]["city_id"])
+                weather = _get_weather_for_pin(pin_code, city_id)
+                live_wms = _get_live_wms(pin_code)
+                payload = evaluate_seven_pillar_for_pin(
+                    pin_code=pin_code,
+                    weather_override=weather,
+                    wms_rows=live_wms,
+                    allow_live_network=os.getenv("GEOSURGE_DISABLE_LIVE_WEB", "0") != "1",
+                )
+                self._send_json(payload)
+                return
+
             if path.startswith("/api/v1/assortment/signals/"):
                 pin_code = path.rsplit("/", 1)[-1].strip()
                 self._send_json(_evaluate_pin(pin_code, include_skus=True))
@@ -368,6 +419,67 @@ class GeoSurgePreviewHandler(BaseHTTPRequestHandler):
         path = parsed.path.rstrip("/")
         try:
             body = self._read_json_body()
+
+            if path == "/api/v1/assortment/refresh-live-signals":
+                allow_net = os.getenv("GEOSURGE_DISABLE_LIVE_WEB", "0") != "1"
+                _, meta = refresh_live_web_signals(allow_live_network=allow_net)
+                pin_code = str(body.get("pin_code") or "").strip()
+                response_payload: dict[str, Any] = {"status": "refreshed", **meta}
+                if pin_code and pin_code in load_pincodes_by_code():
+                    city_id = str(load_pincodes_by_code()[pin_code]["city_id"])
+                    response_payload["seven_pillar"] = evaluate_seven_pillar_for_pin(
+                        pin_code=pin_code,
+                        weather_override=_get_weather_for_pin(pin_code, city_id),
+                        wms_rows=_get_live_wms(pin_code),
+                        allow_live_network=allow_net,
+                    )
+                self._send_json(response_payload)
+                return
+
+            if path == "/api/v1/assortment/simulate-signal":
+                pin_code = str(body.get("pin_code") or "").strip()
+                if pin_code not in load_pincodes_by_code():
+                    self._send_json({"detail": f"Unknown pin_code: {pin_code}"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                allow_net = os.getenv("GEOSURGE_DISABLE_LIVE_WEB", "0") != "1"
+                city_id = str(load_pincodes_by_code()[pin_code]["city_id"])
+
+                if body.get("reset"):
+                    reset_simulated_signals(pin_code)
+                    evaluated = evaluate_seven_pillar_for_pin(
+                        pin_code=pin_code,
+                        weather_override=_get_weather_for_pin(pin_code, city_id),
+                        wms_rows=_get_live_wms(pin_code),
+                        allow_live_network=allow_net,
+                    )
+                    self._send_json({"status": "reset", "pin_code": pin_code, "seven_pillar": evaluated})
+                    return
+
+                target_section = body.get("target_section")
+                if str(body.get("preset_id") or "").strip().lower() == "stock_drop_veto" and not target_section:
+                    # Auto-target the pin's current winning section so the circuit-breaker pivot is immediate!
+                    pre_eval = evaluate_seven_pillar_for_pin(
+                        pin_code=pin_code,
+                        weather_override=_get_weather_for_pin(pin_code, city_id),
+                        wms_rows=_get_live_wms(pin_code),
+                        allow_live_network=allow_net,
+                    )
+                    target_section = pre_eval["winner_section"]
+
+                injection_meta = inject_simulated_signal(
+                    pin_code=pin_code,
+                    preset_id=body.get("preset_id"),
+                    target_section=target_section,
+                    custom_signal=body.get("custom_signal"),
+                )
+                evaluated = evaluate_seven_pillar_for_pin(
+                    pin_code=pin_code,
+                    weather_override=_get_weather_for_pin(pin_code, city_id),
+                    wms_rows=_get_live_wms(pin_code),
+                    allow_live_network=allow_net,
+                )
+                self._send_json({**injection_meta, "seven_pillar": evaluated})
+                return
 
             if path == "/api/v1/ingest/wms-inventory":
                 pin_code = str(body.get("pin_code") or "").strip()
@@ -400,6 +512,7 @@ class GeoSurgePreviewHandler(BaseHTTPRequestHandler):
                         _WEATHER_OVERRIDES.pop(pin_code, None)
                         _WMS_OVERRIDES.pop(pin_code, None)
                         _CLICKSTREAM_OVERRIDES.pop(pin_code, None)
+                    reset_simulated_signals(pin_code)
                     self._send_json({"status": "reset", "pin_code": pin_code})
                     return
 

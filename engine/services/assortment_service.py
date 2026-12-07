@@ -325,3 +325,90 @@ def get_data_source_status(settings: EngineSettings) -> list[dict[str, Any]]:
             }
         )
     return output
+
+
+def fetch_clickhouse_live_signals(
+    *,
+    pin_code: str,
+    city_id: str,
+    settings: EngineSettings,
+) -> list[dict[str, Any]]:
+    """Query non-expired rows from `geosurge_olap.live_pillar_signals FINAL` in Docker mode."""
+    if settings.analytics_backend != "clickhouse" or settings.app_env == "test":
+        return []
+    try:
+        import clickhouse_connect
+
+        client = clickhouse_connect.get_client(
+            host=settings.clickhouse_host,
+            port=settings.clickhouse_port,
+            username=settings.clickhouse_user,
+            password=settings.clickhouse_password,
+            database=settings.clickhouse_db,
+            connect_timeout=2,
+            send_receive_timeout=4,
+        )
+        try:
+            query = """
+                SELECT
+                    schema_version, event_id, event_ts_utc, ingested_at_utc, expires_at_utc,
+                    half_life_minutes, connector_name, kafka_topic, signal_pillar, event_key,
+                    city_id, pin_code, data_source, source_tag, severity_score, numeric_value,
+                    numeric_unit, headline_summary, affected_sections_json, section_deltas_json,
+                    confidence, raw_json
+                FROM live_pillar_signals FINAL
+                WHERE expires_at_utc > now()
+                  AND pin_code IN (%(pin_code)s, 'CITY_WIDE', 'ALL_IN')
+                  AND city_id IN (%(city_id)s, 'ALL', 'ALL_IN')
+                ORDER BY ingested_at_utc DESC
+                LIMIT 250
+            """
+            result = client.query(
+                query,
+                parameters={"pin_code": pin_code, "city_id": city_id.upper()},
+            )
+            columns = list(result.column_names)
+            return [dict(zip(columns, row)) for row in result.result_rows]
+        finally:
+            client.close()
+    except Exception as exc:
+        logger.debug("ClickHouse live_pillar_signals unavailable for %s (%s); using live collectors", pin_code, exc)
+        return []
+
+
+def evaluate_pin_seven_pillar(
+    *,
+    pin_code: str,
+    settings: EngineSettings,
+    score_row: dict[str, Any] | None = None,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Evaluate 7-pillar (+ auto-discovered) signal waterfall backed by ClickHouse or live collectors."""
+    from shared.seven_pillar_runtime import (
+        envelopes_from_clickhouse_rows,
+        evaluate_seven_pillar_for_pin,
+    )
+
+    ref = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    pins_by_code = load_pincodes_by_code()
+    pin_meta = pins_by_code.get(pin_code)
+    if pin_meta is None:
+        raise KeyError(f"Pin code {pin_code} is not registered.")
+
+    city_id = str(pin_meta["city_id"]).upper()
+    ch_rows = fetch_clickhouse_live_signals(pin_code=pin_code, city_id=city_id, settings=settings)
+    ch_envelopes = envelopes_from_clickhouse_rows(ch_rows) if ch_rows else None
+
+    ttl = settings.supply_telemetry_ttl_minutes
+    wms_overrides = _get_fresh_wms_override(pin_code, ref, ttl)
+    wms_rows = generate_synthetic_wms_inventory(pin_code, city_id, ref, overrides=wms_overrides)
+
+    return evaluate_seven_pillar_for_pin(
+        pin_code=pin_code,
+        now_utc=ref,
+        wms_rows=wms_rows,
+        score_row=score_row,
+        clickhouse_envelopes=ch_envelopes,
+        allow_live_network=settings.app_env != "test",
+    )
+
