@@ -34,30 +34,44 @@ geosurge-demand-ad-engine/
 │   ├── __init__.py
 │   ├── pincodes.json                 # 30 Indian metro pin codes (15 Treatment / 15 Control + spillover_pin_codes)
 │   ├── events_calendar_2026.json     # Indian festivals & IPL match windows
-│   ├── schemas.py                    # Frozen Pydantic v2 event & API models
+│   ├── schemas.py                    # Frozen Pydantic v2 event, SignalEnvelopeModel & API models
+│   ├── signal_envelope.py            # Canonical SignalEnvelope v1.0, 11-connector registry & 7-pillar decay scorer
+│   ├── live_signal_collectors.py     # Keyless live web collectors (Open-Meteo 7d+2d, Google News RSS, Trends RSS)
+│   ├── seven_pillar_runtime.py       # Cached 7-pillar runtime, 6-preset injector, stock-cover & conclusion diff
 │   ├── causal_demand.py              # Single source of truth for POS causal physics & Cold-Start Prior
 │   └── pos_adapters.py               # Normalizers for Native, Shopify, Petpooja & UrbanPiper POS webhooks
 ├── infra/
-│   ├── kafka/init_topics.sh          # Creates 4 KRaft topics idempotently
+│   ├── kafka/init_topics.sh          # Creates all 13 KRaft topics idempotently (4 core + 9 signals.*)
 │   ├── seaweedfs/init_bucket.sh      # Creates s3://geosurge-warehouse (+ s3_config.json IAM)
-│   ├── iceberg/init_tables.sql       # Bronze / Silver / Gold Iceberg 1.12.0 DDL
-│   ├── clickhouse/01_init_olap.sql   # ClickHouse geosurge_olap tables & view
+│   ├── iceberg/init_tables.sql       # Bronze (incl. signal_events_raw) / Silver / Gold Iceberg 1.12.0 DDL
+│   ├── clickhouse/01_init_olap.sql   # ClickHouse geosurge_olap tables (incl. live_pillar_signals) & view
 │   ├── postgres/
 │   │   ├── 00_create_databases.sh    # Idempotently creates airflow_meta & iceberg_meta DBs
 │   │   ├── 01_init_oltp.sql          # Postgres 17 geosurge_oltp DDL + 30-pin & 60-campaign seeds
 │   │   └── 02_cloud_lite_olap.sql    # [Path B] Postgres analytical mirror tables for ANALYTICS_BACKEND=postgres
 │   └── caddy/Caddyfile               # Auto-HTTPS reverse proxy + /internal/* block + rate limits
 ├── ingestion/
-│   ├── Dockerfile
-│   ├── weather_poller.py             # Batched Open-Meteo Weather + AQI (1 call / 30 pins)
+│   ├── Dockerfile                    # Shared geosurge-connectors:latest image + /tmp/connector.healthy HEALTHCHECK
+│   ├── base_connector.py             # BaseSignalConnector (SIGTERM flush, DLQ, heartbeat writer)
+│   ├── connector_main.py             # Unified 11-connector CLI dispatcher (--connector <name>)
+│   ├── weather_poller.py             # Batched Open-Meteo (past_days=7, forecast_days=2) -> weather.raw + signals.weather.momentum
 │   ├── events_feeder.py              # Local events & IPL stream producer
-│   └── pos_simulator.py              # Closed-loop causal POS stream generator
+│   ├── pos_simulator.py              # Closed-loop causal POS stream generator
+│   ├── sports_schedule_poller.py     # Live/curated cricket & football fixture connector
+│   ├── traffic_poller.py             # Live TomTom/HERE or deterministic traffic congestion connector
+│   ├── wms_inventory_feeder.py       # Dark-store 39-subgroup WMS inventory connector
+│   ├── clickstream_simulator.py      # Rolling 15m app search & clickstream connector
+│   ├── nearby_events_poller.py       # Nager.Date / Ticketmaster / OSM POI connector
+│   ├── civic_news_connector.py       # Keyless Google News RSS civic disruption connector
+│   ├── search_trends_connector.py    # Keyless Google Trends India RSS search intent connector
+│   └── market_pulse_connector.py     # Weather-coupled competitor ETA & pricing pressure connector
 ├── lakehouse/
 │   ├── Dockerfile                    # apache/spark:4.1.4-python3 + Iceberg 1.12.0 jars cached (build context: .)
 │   ├── spark_session.py              # Shared Iceberg REST + SeaweedFS SparkSession builder
-│   ├── stream_kafka_to_bronze.py     # Job 1: Continuous Kafka -> Bronze Iceberg
-│   ├── stream_hot_actuals_to_clickhouse.py  # Job 2: POS Kafka -> ClickHouse (< 10s)
-│   └── batch_medallion_silver_gold.py       # Job 3: Hourly MERGE INTO Silver & Gold
+│   ├── stream_kafka_to_bronze.py     # spark-bronze (:4040): 3 core streams + Query 4 signals.* -> signal_events_raw
+│   ├── stream_hot_signals_to_clickhouse.py # spark-hot-olap (:4041): 5s POS + 10s signals.* -> ClickHouse
+│   ├── stream_hot_actuals_to_clickhouse.py # Legacy single-stream POS runner (preserved)
+│   └── batch_medallion_silver_gold.py      # Hourly MERGE INTO Silver & Gold
 ├── forecasting/
 │   ├── backfill.py                   # 90-day real Open-Meteo archive + causal POS backfill
 │   ├── features.py                   # Exact 30-feature spatio-temporal transformer
@@ -73,23 +87,31 @@ geosurge-demand-ad-engine/
 │   ├── config.py
 │   ├── migrations/                   # Alembic schema migrations for zero-downtime Postgres upgrades
 │   ├── db/{postgres.py, clickhouse.py, analytics_repo.py, models.py}
-│   ├── routers/{spikes.py, rules.py, approvals.py, ingest.py, webhooks.py, analytics.py, system.py, internal.py}
-│   └── services/{hysteresis.py, adapters.py, dispatcher.py}
+│   ├── routers/{spikes.py, rules.py, approvals.py, ingest.py, webhooks.py, analytics.py, assortment.py, system.py, internal.py}
+│   └── services/{hysteresis.py, adapters.py, dispatcher.py, assortment_service.py}
 ├── ad_sandbox/
 │   ├── Dockerfile
 │   └── main.py                       # Meta v27.0 & Google Ads v26 HMAC receiver
+├── src/                              # React 19 + TypeScript + Tailwind Command Center (:3000)
+│   ├── components/{SignalImpactWorkspace.tsx, StrategicBriefView.tsx, ...}
+│   └── lib/{types.ts, apiClient.ts, signalImpactLogic.ts, signalImpactLogic.test.ts}
+├── server.ts                         # Express + Vite server (:3000) proxying Python bridge (:3099)
 ├── dashboard/
 │   ├── Dockerfile
 │   ├── app.py
 │   ├── api_client.py
 │   ├── components/health_banner.py
-│   └── views/{geo_heatmap.py, rule_builder.py, webhook_audit.py, iroas_analytics.py}
+│   └── views/{geo_heatmap.py, rule_builder.py, webhook_audit.py, iroas_analytics.py, product_assortment.py}
 ├── scripts/
+│   ├── preview_server.py             # Lightweight Python HTTP bridge (:3099) for local/preview Command Center
 │   ├── simulate_mumbai_monsoon.py    # One-command E2E monsoon storm demo & chaos harness
 │   ├── bench_clickhouse.py           # Measures p95 OLAP heatmap latency
 │   └── cloud_lite_seed.py            # Polls Open-Meteo + runs pinned .joblib for $0 PaaS Cloud-Lite mode
 └── tests/
     ├── test_shared_schemas.py
+    ├── test_signal_connectors.py
+    ├── test_lakehouse_pipeline.py
+    ├── test_seven_pillar_api.py
     ├── test_lakehouse_contracts.py
     ├── test_forecasting_pipeline.py
     ├── test_hysteresis_and_holdout.py
@@ -215,6 +237,31 @@ geosurge-demand-ad-engine/
 * **Files:** `docker-compose.prod.yml`, `infra/caddy/Caddyfile`, `.github/workflows/ci.yml`, `.github/workflows/cloud_lite_refresh.yml`, `scripts/cloud_lite_seed.py`, `render.yaml` (for Path B).
 * **Verification Gate:** CI workflow (`ruff` + `pytest` unit/holdout gates + Docker build) is green; public HTTPS URL loads Views 1–4 cleanly; `/internal/*` returns `403` externally; `/api/v1/system/health` returns `healthy`; mutating `/api/v1/rules` rejects missing `X-API-Key` with `401` while authenticated dashboard actions succeed.
 * **Commit:** `chore(deploy): add production compose, CI/CD, cloud configs and verify live URL [Step 4.4]`
+
+---
+
+### STAGE 5 — Production Micro-Connector Fleet, Dual Spark Streams & 7-Pillar Command Center
+
+Following completion of Stages 1–4, the ingestion, streaming, scoring, and frontend layers were upgraded to industry-standard isolated container patterns:
+
+1. **11 Isolated Connector Containers (`docker-compose.yml` `streaming` profile):**
+   * Replaced monolithic `geosurge-ingestion` with 11 `geosurge-connector-*` services sharing `geosurge-connectors:latest` (`mem_limit: 192m`, `/tmp/connector.healthy` `HEALTHCHECK`).
+   * Verify live container health:
+     ```bash
+     docker compose --profile core --profile streaming up -d
+     docker ps --filter "name=geosurge-connector-" --format "table {{.Names}}\t{{.Status}}"
+     ```
+2. **Dual PySpark 4.1.4 Drivers & Auto-Discovered `signals.*` Lakehouse:**
+   * `geosurge-spark-bronze` (`:4040`) runs `stream_kafka_to_bronze.py` (3 core tables + Query 4 `subscribePattern="signals\\..*"` → `geosurge_lake.bronze.signal_events_raw`).
+   * `geosurge-spark-hot-olap` (`:4041`) runs `stream_hot_signals_to_clickhouse.py` (5s POS velocity → `hot_orders_minute` + 10s `signals.*` → `live_pillar_signals`).
+3. **Dynamic 7-Pillar Scoring API & React Command Center (`:3000`):**
+   * `GET /api/v1/assortment/seven-pillar/{pin_code}`, `GET /api/v1/assortment/connectors`, `POST /api/v1/assortment/refresh-live-signals`, `POST /api/v1/assortment/simulate-signal`.
+   * Verification commands:
+     ```bash
+     python3 -m unittest tests/test_signal_connectors.py tests/test_lakehouse_pipeline.py tests/test_seven_pillar_api.py -v
+     npx tsx --test src/lib/signalImpactLogic.test.ts src/lib/geosurgeLogic.test.ts
+     npm run build && npm run lint
+     ```
 
 ---
 

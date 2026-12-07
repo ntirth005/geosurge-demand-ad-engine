@@ -9,74 +9,72 @@
 
 GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path from a high-accuracy Batch/Lakehouse Path) with the **Medallion Open Lakehouse** pattern (Bronze → Silver → Gold in Apache Iceberg):
 
-* **Hot Path (`< 10s` visibility):** Real-time POS order events (from the causal simulator or commercial webhook connectors for Shopify, Petpooja, and UrbanPiper via `POST /api/v1/ingest/orders`) stream from Kafka 4.4.0 through PySpark 4.1.4 directly into ClickHouse `hot_orders_minute` so operators see live order velocity and dark-store capacity load immediately during sudden storms.
-* **Lakehouse & Forecasting Path (Hourly ACID cycles):** Raw weather, local events, and POS streams land immutably in Iceberg Bronze tables; hourly incremental `MERGE INTO` jobs refine Silver/Gold tables; Airflow 3.4.0 invokes LightGBM counterfactual scoring (with automatic **Zero-POS Cold-Start Prior** fallback for pins with `< 14` days of history) and writes `0–100` spike scores, standardized `primary_driver_category`, and SHAP attributions to ClickHouse `gold_demand_scores`.
-* **Decision & Activation Path (`< 120ms`):** FastAPI (`engine/`) evaluates ClickHouse scores against PostgreSQL 17 hysteresis rules, enforces Control-group suppression, daily IST spend caps, **Dark-Store Supply & Rider-ETA Circuit Breakers**, **Driver-to-SKU Creative Routing**, and **Graduated Autonomy (`SHADOW` → `APPROVAL_REQUIRED` → `AUTONOMOUS`)**, then dispatches HMAC-SHA256 signed webhooks to `ad_sandbox/` or live ad accounts.
+* **Hot Path (`< 10s` visibility):** Dual hot streams run inside `spark-hot-olap` (`lakehouse/stream_hot_signals_to_clickhouse.py`): (1) 5-second POS order micro-batches (`orders.pos.stream`) upsert into ClickHouse `hot_orders_minute`, and (2) 10-second regex-discovered pillar signals (`subscribePattern="signals\\..*"`) upsert into ClickHouse `live_pillar_signals` so operators see live order velocity, civic disruptions, search spikes, and dark-store capacity load immediately.
+* **Lakehouse & Forecasting Path (Hourly ACID cycles):** Raw weather, local events, POS orders, and all `signals.*` envelopes land immutably in Iceberg Bronze tables (`bronze.weather_raw`, `bronze.events_raw`, `bronze.pos_orders`, `bronze.signal_events_raw`); hourly incremental `MERGE INTO` jobs refine Silver/Gold tables; Airflow 3.4.0 invokes LightGBM counterfactual scoring (with automatic **Zero-POS Cold-Start Prior** fallback for pins with `< 14` days of history) and writes `0–100` spike scores, standardized `primary_driver_category`, and SHAP attributions to ClickHouse `gold_demand_scores`.
+* **Decision & Activation Path (`< 120ms`):** FastAPI (`engine/`) evaluates ClickHouse `gold_demand_scores` + `live_pillar_signals` against PostgreSQL 17 hysteresis rules and the **7-Pillar Time-Decayed Assortment Engine** (`shared/signal_envelope.py`), enforces Control-group suppression, daily IST spend caps, **Dark-Store Supply & Rider-ETA Circuit Breakers**, **Driver-to-SKU Creative Routing**, and **Graduated Autonomy (`SHADOW` → `APPROVAL_REQUIRED` → `AUTONOMOUS`)**, then dispatches HMAC-SHA256 signed webhooks to `ad_sandbox/` or live ad accounts.
 
 ---
 
 ## 1.2 End-to-End Topology Diagram
 
 ```text
-                    ┌─────────────────────────────────────────────────────┐
-                    │                EXTERNAL & SIMULATED FEEDS           │
-                    │  Open-Meteo (Weather+AQI) │ Events/IPL │ POS Orders │
-                    └──────────────┬────────────┴─────┬──────┴──────┬─────┘
-                                   │ (1 batched HTTP) │             │
-                                   ▼                  ▼             ▼
-                    ┌─────────────────────────────────────────────────────┐
-                    │         INGESTION LAYER (ingestion/, Python)        │
-                    │  weather_poller │ events_feeder │ pos_simulator     │
-                    └──────────────────────────┬──────────────────────────┘
-                                               │ KRaft TCP (:9092)
-                                               ▼
-                    ┌─────────────────────────────────────────────────────┐
-                    │             APACHE KAFKA 4.4.0 (KRaft)              │
-                    │  weather.raw.hourly │ events.local.feed │           │
-                    │  orders.pos.stream  │ dlq.ingestion.errors          │
-                    └───────────┬─────────────────────────────┬───────────┘
-                                │ (Hot Path)                  │ (Bronze Path)
-                                ▼                             ▼
-               ┌─────────────────────────────────┐  ┌──────────────────────────────┐
-               │ PySpark 4.1.4 Hot Stream        │  │ PySpark 4.1.4 Bronze Stream  │
-               │ stream_hot_actuals_to_clickhouse│  │ stream_kafka_to_bronze       │
-               └────────────────┬────────────────┘  └──────────────┬───────────────┘
-                                │ HTTP :8123                       │ Iceberg REST :8181
-                                │                                  ▼
-                                │                   ┌──────────────────────────────┐
-                                │                   │ APACHE ICEBERG 1.12.0        │
-                                │                   │ over SeaweedFS S3 (:8333)    │
-                                │                   │ Bronze ─▶ Silver ─▶ Gold     │
-                                │                   └──────────────┬───────────────┘
-                                │                                  │ Hourly DAG (Airflow 3.4.0)
-                                │                                  ▼
-                                │                   ┌──────────────────────────────┐
-                                │                   │ FORECASTING (forecasting/)   │
-                                │                   │ LightGBM + Counterfactual +  │
-                                │                   │ SHAP Driver Breakdown        │
-                                │                   └──────────────┬───────────────┘
-                                │                                  │ HTTP :8123
-                                ▼                                  ▼
-               ┌───────────────────────────────────────────────────────────────────┐
-               │                 CLICKHOUSE OLAP (geosurge_olap)                   │
-               │  hot_orders_minute │ gold_demand_scores │ hourly_actuals_vs_forecast│
-               └────────────────────────────────┬──────────────────────────────────┘
-                                                │ ClickHouse HTTP (:8123)
-                                                ▼
-┌──────────────────────────────┐  ┌────────────────────────────────────────────────┐
-│ POSTGRESQL 17 (geosurge_oltp)│◀─┼─▶ FASTAPI ENGINE (engine/, :8000)              │
-│ ad_rules │ pin_code_state    │  │  • REST API (/api/v1/*)                        │
-│ daily_spend_ledger │ logs    │  │  • Hysteresis State Machine (IDLE/BOOST/COOL)  │
-│ geo_holdout_assignments      │  │  • Control Group Hard Suppression              │
-└──────────────────────────────┘  │  • HMAC-SHA256 Signed Webhook Dispatcher       │
-                                  └───────────┬──────────────────────────┬─────────┘
-                                              │ REST JSON (:8000)        │ Signed POST (:8001)
-                                              ▼                          ▼
-                               ┌──────────────────────────┐  ┌─────────────────────┐
-                               │ STREAMLIT 1.67 DASHBOARD │  │ AD SANDBOX RECEIVER │
-                               │ (dashboard/, :8501)      │  │ (ad_sandbox/, :8001)│
-                               │ Heatmap│Rules│Audit│iROAS│  │ Meta v27 │ Google26 │
-                               └──────────────────────────┘  └─────────────────────┘
+                    ┌──────────────────────────────────────────────────────────────────┐
+                    │       11 ISOLATED CONNECTOR CONTAINERS (geosurge-connectors)     │
+                    │  weather │ events │ pos │ sports │ traffic │ wms │ clickstream   │
+                    │  nearby-pois │ civic-news │ search-trends │ market-pulse         │
+                    │  [192m RAM cap each │ /tmp/connector.healthy Docker HEALTHCHECK] │
+                    └─────────────────────────────────┬────────────────────────────────┘
+                                                      │ KRaft TCP (:9092)
+                                                      ▼
+                    ┌──────────────────────────────────────────────────────────────────┐
+                    │             APACHE KAFKA 4.4.0 (KRaft — 13 Topics)               │
+                    │  Core:    weather.raw.hourly │ events.local.feed │ orders.pos    │
+                    │  Signals: signals.* (9 pillar topics, SignalEnvelope v1.0) + DLQ │
+                    └────────────┬────────────────────────────────────┬────────────────┘
+                                 │ (Hot OLAP Path)                    │ (Bronze Lakehouse Path)
+                                 ▼                                    ▼
+               ┌────────────────────────────────────┐  ┌───────────────────────────────────┐
+               │ spark-hot-olap (PySpark 4.1, :4041)│  │ spark-bronze (PySpark 4.1, :4040) │
+               │ stream_hot_signals_to_clickhouse   │  │ stream_kafka_to_bronze            │
+               │ • 5s orders.pos -> hot_orders_min  │  │ • 3 core tables + Query 4 regex   │
+               │ • 10s signals.* -> live_pillar_sig │  │   signals.* -> signal_events_raw  │
+               └─────────────────┬──────────────────┘  └────────────────┬──────────────────┘
+                                 │ HTTP :8123                           │ Iceberg REST :8181
+                                 │                                      ▼
+                                 │                      ┌───────────────────────────────────┐
+                                 │                      │ APACHE ICEBERG 1.12.0             │
+                                 │                      │ over SeaweedFS S3 (:8333)         │
+                                 │                      │ Bronze (incl. signal_events_raw)  │
+                                 │                      │   ─▶ Silver ─▶ Gold               │
+                                 │                      └───────────────┬───────────────────┘
+                                 │                                      │ Hourly DAG (Airflow 3.4)
+                                 │                                      ▼
+                                 │                      ┌───────────────────────────────────┐
+                                 │                      │ FORECASTING (forecasting/)        │
+                                 │                      │ LightGBM + Counterfactual + SHAP  │
+                                 │                      └───────────────┬───────────────────┘
+                                 │                                      │ HTTP :8123
+                                 ▼                                      ▼
+               ┌───────────────────────────────────────────────────────────────────────────┐
+               │                    CLICKHOUSE OLAP (geosurge_olap)                        │
+               │  hot_orders_minute │ live_pillar_signals │ gold_demand_scores │ views     │
+               └────────────────────────────────────┬──────────────────────────────────────┘
+                                                    │ ClickHouse HTTP (:8123)
+                                                    ▼
+┌──────────────────────────────┐  ┌────────────────────────────────────────────────────────┐
+│ POSTGRESQL 17 (geosurge_oltp)│◀─┼─▶ FASTAPI ENGINE (engine/, :8000)                      │
+│ ad_rules │ pin_code_state    │  │  • REST API (/api/v1/* + /assortment/seven-pillar/*)   │
+│ daily_spend_ledger │ logs    │  │  • Hysteresis State Machine + 7-Pillar Signal Scorer   │
+│ geo_holdout_assignments      │  │  • Control Group Hard Suppression & Supply Breaker     │
+└──────────────────────────────┘  │  • HMAC-SHA256 Signed Webhook Dispatcher               │
+                                  └─────────┬───────────────────┬──────────────────┬───────┘
+                                            │ (:3000/:3099)     │ (:8501)          │ (:8001)
+                                            ▼                   ▼                  ▼
+                       ┌──────────────────────────┐  ┌──────────────────┐  ┌──────────────────┐
+                       │ REACT/VITE COMMAND CENTER│  │ STREAMLIT 1.67   │  │ AD SANDBOX       │
+                       │ (src/ + server.ts, :3000)│  │ (dashboard/:8501)│  │ (ad_sandbox:8001)│
+                       │ 7-Pillar Waterfall│Fleet │  │ 5-View Analytics │  │ Meta v27│Goog 26 │
+                       └──────────────────────────┘  └──────────────────┘  └──────────────────┘
 ```
 
 ---
@@ -119,28 +117,35 @@ GeoSurge blends the **Lambda Architecture** (separating a low-latency Hot Path f
   4. **Graduated Autonomy Modes:** Support `SHADOW` (dry-run simulation), `APPROVAL_REQUIRED` (1-click Slack/WhatsApp/UI approval with TTL expiry), and `AUTONOMOUS` per rule.
 * **Trade-off:** Adds minimal Postgres/API surface area while removing the top four enterprise adoption blockers (stockout ad waste, generic creative lift loss, cold-start onboarding friction, and day-1 automation distrust).
 
+### ADR-09: Micro-Connector Fleet Isolation, `signals.*` Regex Auto-Discovery & Honest Big-Tech Parity
+* **Decision:** Replace the monolithic `geosurge-ingestion` container with **11 isolated Docker connector containers** (`geosurge-connector-*`, sharing one built image `geosurge-connectors:latest` via Compose anchor `x-connector-base` and dispatched via `ingestion/connector_main.py --connector <name>`), each capped at `192m` RAM with its own Docker `HEALTHCHECK` verifying `/tmp/connector.healthy`. All signal connectors emit the canonical **`SignalEnvelope` v1.0** JSON contract to `signals.<pillar>` topics; both `spark-bronze` (`:4040`) and `spark-hot-olap` (`:4041`) consume via `subscribePattern="signals\\..*"`.
+* **Trade-off:** True blast-radius isolation (an RSS timeout or upstream HTTP 429 in `civic-news` never starves `pos-simulator` or `weather-poller`), independent restart policies, and **zero-touch extensibility** (adding Connector #12 requires zero Spark, Iceberg, ClickHouse, or UI changes). Splitting Spark into `spark-bronze` (`1600m`) and `spark-hot-olap` (`1280m`) isolates Iceberg S3 write stalls from sub-10s ClickHouse hot OLAP visibility.
+* **Honest Big-Tech Parity Disclosure:** Compared to hyper-scale Blinkit/Zepto/DoorDash production fleets, this local-first topology intentionally omits Confluent Schema Registry (Avro/Protobuf wire enforcement), Debezium Postgres/MySQL CDC, Kubernetes HPA / Kafka Connect clusters, and Prometheus Alertmanager—keeping the stack runnable on a 16 GB developer workstation while modeling the exact container-isolation and canonical-envelope patterns used in industry.
+
 ---
 
 ## 1.4 Component Interconnectivity Matrix (Frozen Contract)
 
 | Source Component | Target Component | Hostname & Internal Port | Host Port | Protocol / Format | Auth / Contract |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `ingestion/weather_poller` | Open-Meteo APIs | `api.open-meteo.com:443` & `air-quality-api.open-meteo.com:443` | — | HTTPS GET / JSON | Keyless (batched 30 pins = 1 req/poll) |
-| `ingestion/*` | `kafka` | `kafka:9092` | `29092` | Kafka Binary / JSON UTF-8 | Partitioned by `pin_code` / `city_id` |
-| `ingestion/pos_simulator` | `engine` | `engine:8000` | `8000` | HTTP GET `/internal/active-boosts` | Internal service token header |
-| `lakehouse/*` (PySpark) | `kafka` | `kafka:9092` | `29092` | Spark Kafka Source | POSIX volume checkpoints (`spark_checkpoints`, no Kafka group offset commits) |
-| `lakehouse/*` (PySpark) | `iceberg-rest` | `iceberg-rest:8181` | `8181` | Iceberg REST Catalog HTTP | Catalog `geosurge_lake` (`tabulario/iceberg-rest` + Postgres JDBC) |
-| `lakehouse/*` & `iceberg-rest` | `seaweedfs-s3` | `seaweedfs-s3:8333` | `8333` | AWS S3v4 API / Parquet | `geosurge_admin` / `geosurge_secret_key` (`-s3.config` JSON, `us-east-1`) |
-| `lakehouse/*` & `forecasting/*` | `clickhouse` | `clickhouse:8123` | `8123` / `9000` | ClickHouse HTTP / Native | DB `geosurge_olap`, user `geosurge` |
+| `connector-weather` | Open-Meteo APIs | `api.open-meteo.com:443` & `air-quality-api.open-meteo.com:443` | — | HTTPS GET / JSON | Keyless (`past_days=7&forecast_days=2`, batched 30 pins) |
+| `connector-civic-news` / `connector-search-trends` | Google News RSS & Google Trends RSS | `news.google.com:443` & `trends.google.com:443` | — | HTTPS GET / RSS XML | Keyless live feeds → `SignalEnvelope` v1.0 |
+| `connector-*` (11 containers) | `kafka` | `kafka:9092` | `29092` | Kafka Binary / JSON UTF-8 | Partitioned by `pin_code` / `city_id`; DLQ on failure |
+| `connector-pos` | `engine` | `engine:8000` | `8000` | HTTP GET `/internal/active-boosts` | Internal service token header |
+| `spark-bronze` & `spark-hot-olap` | `kafka` | `kafka:9092` | `29092` | Spark Kafka Source (`subscribe` + `subscribePattern="signals\\..*"`) | POSIX volume checkpoints (`spark_checkpoints`) |
+| `spark-bronze` (PySpark) | `iceberg-rest` | `iceberg-rest:8181` | `8181` | Iceberg REST Catalog HTTP | Catalog `geosurge_lake` (`tabulario/iceberg-rest` + Postgres JDBC) |
+| `spark-bronze` & `iceberg-rest` | `seaweedfs-s3` | `seaweedfs-s3:8333` | `8333` | AWS S3v4 API / Parquet | `geosurge_admin` / `geosurge_secret_key` (`-s3.config` JSON, `us-east-1`) |
+| `spark-hot-olap` & `forecasting/*` | `clickhouse` | `clickhouse:8123` | `8123` / `9000` | ClickHouse HTTP / Native | DB `geosurge_olap`, user `geosurge` (`hot_orders_minute` + `live_pillar_signals`) |
 | `airflow-*` | `postgres` | `postgres:5432` | `5432` | PostgreSQL Wire | DB `airflow_meta` (Airflow 3 `apiserver` + `scheduler` + `dag-processor`) |
-| `airflow-*` | `lakehouse` & `forecasting` | DockerOperator / Local Task | — | Airflow 3.4 TaskFlow | Custom `dags/Dockerfile` runs ML locally & invokes `spark-runner` via `DockerOperator` (`/var/run/docker.sock`) |
-| `engine` (FastAPI) | `clickhouse` | `clickhouse:8123` | `8123` | HTTP JSONEachRow (`clickhouse-connect`) | Read-only analytical queries |
+| `airflow-*` | `lakehouse` & `forecasting` | DockerOperator / Local Task | — | Airflow 3.4 TaskFlow | Custom `dags/Dockerfile` runs ML locally & invokes `spark-bronze` via `DockerOperator` |
+| `engine` (FastAPI) | `clickhouse` | `clickhouse:8123` | `8123` | HTTP JSONEachRow (`clickhouse-connect`) | Read-only analytical queries (`FINAL`) |
 | `engine` (FastAPI) | `postgres` | `postgres:5432` | `5432` | Asyncpg / SQLAlchemy 2.0 | DB `geosurge_oltp` (ACID locks) |
-| `engine` (Ingest) | `kafka` | `kafka:9092` | `29092` | Kafka Producer (`confluent-kafka`) | Publishes `POST /api/v1/ingest/orders` → `orders.pos.stream` (`full` mode only) |
+| `engine` (Ingest) | `kafka` | `kafka:9092` | `29092` | Kafka Producer (`confluent-kafka`) | Publishes `POST /api/v1/ingest/*` → Kafka (`full` mode only) |
 | `engine` (Dispatcher) | `ad-sandbox` | `ad-sandbox:8001` | `8001` | HTTP POST / Meta & Google JSON | `X-GeoSurge-Signature` + `Idempotency-Key` |
 | `engine` (Approvals/Alerts) | Slack / WhatsApp Webhook | `APPROVAL_WEBHOOK_URL` | — | HTTPS POST / JSON | Outbound 1-click approval card + ops alerts |
 | External POS / Store Ops | `engine` (Ingest) | `engine:8000` | `8000` | HTTPS POST `/api/v1/ingest/*` | Vendor HMAC (`X-Shopify-Hmac-Sha256` / Petpooja / UrbanPiper) or `X-API-Key` |
 | `ad-sandbox` | `postgres` | `postgres:5432` | `5432` | Asyncpg / SQLAlchemy 2.0 | Persists `sandbox_ad_campaigns` |
+| `command-center` (React/Vite `:3000`) | `engine` / `preview_server` (`:3099`) | `localhost:3000` → `:8000`/`:3099` | `3000` | HTTP REST / JSON | 7-Pillar Signal-to-Conclusion UI + 11-Connector Fleet Inspector |
 | `dashboard` (Streamlit) | `engine` | `engine:8000` | `8000` | HTTP REST / JSON (`httpx`) | Zero direct DB access (`X-API-Key` on writes) |
 
 ---
@@ -169,17 +174,19 @@ All services share bridge network `geosurge-net`. Never run all heavy profiles s
 | `iceberg-rest` | `core`, `full` | `512m` | `0.5` | Iceberg 1.12 REST catalog (`tabulario/iceberg-rest` backed by Postgres `iceberg_meta`) |
 | `clickhouse` | `core`, `full` | `1536m` | `1.5` | OLAP serving store (`geosurge_olap`) |
 | `postgres` (17) | `core`, `full` | `512m` | `0.5` | OLTP + Airflow + Iceberg catalog metadata |
-| `ingestion` | `streaming`, `full` | `512m` | `0.5` | Weather, Events & POS producers |
-| `spark-runner` (4.1.4) | `streaming`, `full` | `2560m` | `2.0` | PySpark streaming driver (keep streaming queries in 1 JVM to fit 2.5 GB; run batch separately) |
-| `airflow-apiserver` + `scheduler` + `dag-processor` | `ml-batch`, `full` | `3072m` | `2.0` | Airflow 3.4.0 orchestration (`dags/Dockerfile` + `DockerOperator` → `spark-runner`; requires standalone `dag-processor` in 3.x) |
-| `engine` (FastAPI) | `serving`, `full` | `512m` | `0.5` | REST API + Hysteresis + Dispatcher |
-| `ad-sandbox` | `serving`, `full` | `256m` | `0.25` | Mock Meta/Google Ads receiver |
-| `dashboard` (Streamlit) | `serving`, `full` | `512m` | `0.5` | 4-view analytical command center |
+| `connector-*` (11 isolated services) | `streaming`, `full` | `192m` each (`~65 MB` typical RSS) | `0.25` each | 11 fault-isolated connectors (`weather`, `events`, `pos`, `sports`, `traffic`, `wms`, `clickstream`, `nearby-pois`, `civic-news`, `search-trends`, `market-pulse`) sharing image `geosurge-connectors:latest` |
+| `spark-bronze` (4.1.4, `:4040`) | `streaming`, `full` | `1600m` | `1.5` | PySpark Bronze driver (`stream_kafka_to_bronze.py`: 3 core streams + Query 4 `signals.*` → Iceberg) |
+| `spark-hot-olap` (4.1.4, `:4041`) | `streaming`, `full` | `1280m` | `1.25` | PySpark Hot OLAP driver (`stream_hot_signals_to_clickhouse.py`: 5s POS + 10s `signals.*` → ClickHouse) |
+| `airflow-apiserver` + `scheduler` + `dag-processor` | `ml-batch`, `full` | `3072m` | `2.0` | Airflow 3.4.0 orchestration (`dags/Dockerfile` + `DockerOperator` → `spark-bronze`; requires standalone `dag-processor` in 3.x) |
+| `engine` (FastAPI, `:8000`) | `serving`, `full` | `512m` | `0.5` | REST API + Hysteresis + 7-Pillar Assortment Engine + Dispatcher |
+| `ad-sandbox` (`:8001`) | `serving`, `full` | `256m` | `0.25` | Mock Meta/Google Ads receiver |
+| `dashboard` (Streamlit, `:8501`) | `serving`, `full` | `512m` | `0.5` | 5-view analytical command center |
+| `command-center` (React/Vite, `:3000`) | host / dev | `~250m` | — | Real-Time 7-Pillar Signal-to-Conclusion Command Center (`npm run dev`) |
 
 * **Backend Developer Mode (`core + serving`):** `~5.5 GB` total container ceiling (leaves `> 10 GB` for OS/IDE).
-* **Data Pipeline Mode (`core + streaming`):** `~7.3 GB` total container ceiling.
+* **Data Pipeline Mode (`core + streaming`):** `~7.9 GB` active RSS ceiling (all 11 isolated connectors + `spark-bronze` + `spark-hot-olap`).
 * **ML & Batch Mode (`core + ml-batch`):** `~7.3 GB` total container ceiling.
-* **Full Single-Node Demo (`full`):** `~11.8 GB` max ceiling (feasible on Pop!_OS / Linux 16 GB with browser closed; recommended to use LAN mode for college presentations).
+* **Full Single-Node Demo (`full`):** `~12.5 GB` max ceiling (feasible on Linux 16 GB; use 3-laptop LAN mode for live viva demos).
 
 ### 3-Laptop LAN Distributed Cluster (48 GB Combined RAM)
 For live viva demonstrations, distribute services across your 3 teammates' laptops connected to the same Wi-Fi/Ethernet router using `docker-compose.lan.yml` (static LAN IPs configured in `.env`):

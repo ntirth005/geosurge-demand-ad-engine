@@ -35,49 +35,88 @@ Each entry in `shared/pincodes.json` MUST follow:
 
 ---
 
-## 2.2 External & Simulated Ingestion Connectors (`ingestion/`)
+## 2.2 Isolated Micro-Connector Fleet (`ingestion/`)
 
-### 2.2.1 Batched Open-Meteo Weather & Air Quality Poller (`ingestion/weather_poller.py`)
-* **Quota Discipline (Guardrail #4):** Open-Meteo allows 10,000 free weighted calls/day without an API key. GeoSurge passes all 30 coordinates as comma-separated query parameters (`latitude=19.13,19.05,...&longitude=72.82,72.83,...`) in **1 Weather HTTP call + 1 Air Quality HTTP call every 15 minutes** (= 192 HTTP requests/day; note Open-Meteo returns a **JSON array** of 30 location objects `[{...}, ...]` for multi-coordinate calls and weights quota by locations × days/14 × vars/10, staying safely within the free tier).
-* **Weather Endpoint:**
-  `https://api.open-meteo.com/v1/forecast?latitude={lats}&longitude={lons}&current=temperature_2m,apparent_temperature,precipitation,rain,relative_humidity_2m,wind_speed_10m,weather_code&hourly=temperature_2m,apparent_temperature,precipitation,relative_humidity_2m,wind_speed_10m&forecast_days=2&timezone=UTC`
-* **Air Quality Endpoint:**
-  `https://air-quality-api.open-meteo.com/v1/air-quality?latitude={lats}&longitude={lons}&current=pm2_5,us_aqi,european_aqi&hourly=pm2_5,us_aqi&forecast_days=2&timezone=UTC`
-* **Validation & Forecast Fan-Out:** Every parsed record is validated against `shared.schemas.WeatherEvent` (Pydantic v2). Each poll emits both the current snapshot (`"is_forecast": false`) and the next 48 hourly forecast slots (`"is_forecast": true`, tagged with `"forecast_issued_at_utc"`) to `weather.raw.hourly`. Malformed records or HTTP failures publish a structured `DLQEvent` to `dlq.ingestion.errors` instead of crashing the poller loop.
+In production data platforms, each external or operational feed runs in its **own fault-isolated container** so a slow RSS scraper or rate-limited third-party API cannot starve mission-critical POS or weather ingestion. GeoSurge builds a single shared Python image (`geosurge-connectors:latest` from `ingestion/Dockerfile`) and launches **11 isolated containers** via Compose anchor `x-connector-base` (`192m` RAM cap, `0.25` CPU cap, `connector_main.py --connector <name>`), each running a real Docker `HEALTHCHECK` against `/tmp/connector.healthy` (`BaseSignalConnector.write_health_heartbeat()`).
 
-### 2.2.2 Local Events & Holiday Feeder (`ingestion/events_feeder.py`)
-* Publishes structured Indian festivals (Diwali, Holi, Ganesh Chaturthi, Independence Day), weekend IPL/international cricket match windows (with stadium/city affinity), and curated local surge events (`shared/events_calendar_2026.json`) into `events.local.feed` every 60 minutes (plus on-demand manual injection via `scripts/simulate_mumbai_monsoon.py`).
+| # | Container Name | CLI `--connector` | Target Kafka Topic(s) | Provenance Tag | Cadence |
+| :-: | :--- | :--- | :--- | :--- | :---: |
+| 1 | `geosurge-connector-weather` | `weather` | `weather.raw.hourly` + `signals.weather.momentum` | `LIVE_WEB` | 15m |
+| 2 | `geosurge-connector-events` | `events` | `events.local.feed` | `CALENDAR_GEO` | 60m |
+| 3 | `geosurge-connector-pos` | `pos` | `orders.pos.stream` | `CAUSAL_SYNTHETIC` | 5s |
+| 4 | `geosurge-connector-sports` | `sports` | `signals.sports.schedule` + `events.local.feed` | `CALENDAR_GEO` / `LIVE_WEB` | 30m |
+| 5 | `geosurge-connector-traffic` | `traffic` | `signals.road.traffic` | `LIVE_WEB` / `CAUSAL_SYNTHETIC` | 5m |
+| 6 | `geosurge-connector-wms` | `wms` | `signals.wms.inventory` | `LIVE_DOCKER_OPS` / `CAUSAL_SYNTHETIC` | 2m |
+| 7 | `geosurge-connector-clickstream` | `clickstream` | `signals.app.clickstream` | `LIVE_DOCKER_OPS` / `CAUSAL_SYNTHETIC` | 30s |
+| 8 | `geosurge-connector-nearby-pois` | `nearby-pois` | `signals.nearby.pois` | `LIVE_WEB` / `CALENDAR_GEO` | 60m |
+| 9 | `geosurge-connector-civic-news` | `civic-news` | `signals.disruptions.news` | `LIVE_WEB` (Google News RSS) | 10m |
+| 10 | `geosurge-connector-search-trends` | `search-trends` | `signals.search.trends` | `LIVE_WEB` (Google Trends RSS) | 20m |
+| 11 | `geosurge-connector-market-pulse` | `market-pulse` | `signals.market.competition` | `CAUSAL_SYNTHETIC` | 10m |
 
-### 2.2.3 Causal POS Order Simulator (`ingestion/pos_simulator.py`)
-* Emits realistic micro-batched quick-commerce orders every 5 seconds into `orders.pos.stream`.
-* **Closed-Loop Feedback:** Every 30 seconds, `pos_simulator.py` polls `GET http://engine:8000/internal/active-boosts` to read active `budget_multiplier` values for `TREATMENT` pin codes. If `engine:8000` is unreachable (e.g., Stages 1–2 or `streaming`-only profile), it logs a warning and gracefully falls back to `1.0x` multipliers instead of crashing or emitting DLQ errors. Active ad boosts realistically increase order conversion rate via diminishing-returns elasticity:
-  $$\text{ad\_conversion\_lift} = 1 + 0.30 \cdot \ln(\text{budget\_multiplier})$$
-  (e.g., a `2.0x` ad boost generates `+20.8%` incremental conversions on top of weather surge demand, enabling genuine Treatment vs. Control iROAS measurement in Doc 5).
-* **Exact Causal Demand Equation:** Shared with `forecasting/backfill.py` via `shared/causal_demand.py` (see Doc 3 Section 3.1).
+### 2.2.1 Batched Open-Meteo Weather, AQI & 7-Day Momentum (`ingestion/weather_poller.py`)
+* **Quota Discipline (Guardrail #4):** Passes all 30 coordinates in **1 Weather HTTP call + 1 Air Quality HTTP call every 15 minutes** (`past_days=7&forecast_days=2`).
+* **Dual Emission:** Emits current + 48h forecast observations to `weather.raw.hourly` **and** computes 7-day temperature/rain momentum anomalies (`SignalEnvelope` v1.0) published to `signals.weather.momentum` (`Pillar 1`).
 
-### 2.2.4 Production Ingestion Resilience & Graceful Shutdown
-* **HTTP Timeouts & Backoff:** `weather_poller.py` and `pos_simulator.py` MUST enforce explicit `httpx` timeouts (`connect=5s`, `read=10s`), send a descriptive `User-Agent: GeoSurge-Poller/1.0`, and retry transient `429`/`5xx` upstream responses with exponential backoff + jitter (`1s, 2s, 4s`, max 3 retries) before routing failures to `dlq.ingestion.errors`.
-* **Graceful `SIGTERM` Flushing:** All `ingestion/` daemons trap `SIGTERM`/`SIGINT`, exit polling loops cleanly, and invoke `producer.flush(timeout=10)` so container redeploys do not drop buffered Kafka messages.
+### 2.2.2 Three New Real-Time Pillar Connectors (`BaseSignalConnector`)
+All new connectors inherit `ingestion/base_connector.py` (`BaseSignalConnector`), which standardizes `SIGTERM`/`SIGINT` shutdown, Kafka flushing, DLQ fallback, and `/tmp/connector.healthy` heartbeat updates:
+* **`ingestion/civic_news_connector.py` (`Pillar 2 — LIVE_WEB`):** Fetches live city-scoped Google News RSS feeds for Bengaluru, Mumbai, and Delhi NCR, classifies waterlogging, traffic jam, metro outage, power cut, and health/dengue headlines, deduplicates via `BoundedSeenCache` (FIFO eviction), and publishes `SignalEnvelope` events to `signals.disruptions.news`.
+* **`ingestion/search_trends_connector.py` (`Pillar 3 — LIVE_WEB`):** Fetches India Google Trends RSS (`trends.google.com/trending/rss?geo=IN`), matches high-intent quick-commerce terms (cricket, monsoon, gifting, electrolytes, OTC wellness), and emits `SignalEnvelope` events to `signals.search.trends`.
+* **`ingestion/market_pulse_connector.py` (`Pillar 4 — CAUSAL_SYNTHETIC`):** Models weather-coupled competitor ETA inflation and dark-store supply/pricing pressure into `signals.market.competition` (honestly tagged `CAUSAL_SYNTHETIC` because Blinkit/Zepto/Instamart competitor ETAs have no public API).
 
-### 2.2.5 Plug-and-Play Commercial POS & Store-Capacity Connectors (`shared/pos_adapters.py`)
-To onboard real quick-commerce brands, cloud kitchens, and D2C stores without requiring them to run custom Kafka producers:
-* **Webhook Normalization (`shared/pos_adapters.py`):** Exposes stateless normalizers (`native`, `shopify`, `petpooja`, `urbanpiper`) invoked by `POST /api/v1/ingest/orders` in `engine/routers/ingest.py`. Each adapter maps vendor webhook fields (shipping postal code, line-item categories, order total in INR, timestamp) into the frozen `shared.schemas.OrderEvent` contract (`is_simulated = false`), attaches the pin's `city_id` and `cohort`, and publishes directly to Kafka `orders.pos.stream` (or upserts directly into `olap_hot_orders_minute` in `cloud_lite` mode).
-* **Live Store-Capacity & Rider-ETA Feed:** Dark-store ops or OMS webhooks post live capacity telemetry (`live_capacity_utilization_pct`, `live_rider_eta_min`, `is_store_unserviceable`) via `POST /api/v1/ingest/store-capacity`. When no external OMS feed is connected, `engine/` automatically derives live utilization from ClickHouse `hot_orders_minute` (`(hot_orders_15m * 4) / dark_store_capacity_hr * 100`).
+### 2.2.3 Core Events, Causal POS & Commercial Webhook Adapters
+* **`ingestion/events_feeder.py`:** Publishes Indian festivals and cricket windows (`shared/events_calendar_2026.json`) into `events.local.feed`.
+* **`ingestion/pos_simulator.py`:** Emits closed-loop causal POS orders every 5s into `orders.pos.stream`, reading `GET http://engine:8000/internal/active-boosts` with diminishing-returns elasticity $\text{ad\_conversion\_lift} = 1 + 0.30 \cdot \ln(\text{budget\_multiplier})$.
+* **Plug-and-Play Commercial Webhooks (`shared/pos_adapters.py`):** Stateless normalizers (`native`, `shopify`, `petpooja`, `urbanpiper`) on `POST /api/v1/ingest/orders`, plus `POST /api/v1/ingest/store-capacity`, `/wms-inventory`, and `/clickstream`.
 
 ---
 
-## 2.3 Apache Kafka 4.4.0 (KRaft) Topics & Schemas
+## 2.3 Apache Kafka 4.4.0 (KRaft) — 13 Topics & Canonical `SignalEnvelope` v1.0
 
 Broker internal address: `kafka:9092` (host `localhost:29092`). Created idempotently at startup by `infra/kafka/init_topics.sh`.
 
-| Topic Name | Partitions | Partition Key | Retention | Logical Spark Checkpoints / Readers |
-| :--- | :---: | :--- | :---: | :--- |
-| `weather.raw.hourly` | 6 | `pin_code` | 7 days | `bronze-weather` (`spark_checkpoints` volume; Spark does not commit Kafka broker offsets) |
-| `events.local.feed` | 3 | `city_id` | 30 days | `bronze-events` (`spark_checkpoints` volume) |
-| `orders.pos.stream` | 6 | `pin_code` | 7 days | `bronze-orders`, `hot-clickhouse` (`spark_checkpoints` volume) |
-| `dlq.ingestion.errors` | 3 | `source_topic` | 14 days | Manual / Health monitor |
+| # | Topic Name | Partitions | Partition Key | Retention | Readers / Checkpoints |
+| :-: | :--- | :---: | :--- | :---: | :--- |
+| 1 | `weather.raw.hourly` | 6 | `pin_code` | 7 days | `bronze-weather` |
+| 2 | `events.local.feed` | 3 | `city_id` | 30 days | `bronze-events` |
+| 3 | `orders.pos.stream` | 6 | `pin_code` | 7 days | `bronze-orders`, `hot-clickhouse` |
+| 4 | `dlq.ingestion.errors` | 3 | `source_topic` | 14 days | Ops / Health monitor |
+| 5 | `signals.sports.schedule` | 3 | `city_id` | 7 days | `bronze-signals-all` + `hot-signals-clickhouse` (`signals.*`) |
+| 6 | `signals.road.traffic` | 6 | `pin_code` | 3 days | `bronze-signals-all` + `hot-signals-clickhouse` (`signals.*`) |
+| 7 | `signals.wms.inventory` | 6 | `pin_code` | 3 days | `bronze-signals-all` + `hot-signals-clickhouse` (`signals.*`) |
+| 8 | `signals.app.clickstream` | 6 | `pin_code` | 3 days | `bronze-signals-all` + `hot-signals-clickhouse` (`signals.*`) |
+| 9 | `signals.nearby.pois` | 3 | `city_id` | 14 days | `bronze-signals-all` + `hot-signals-clickhouse` (`signals.*`) |
+| 10 | `signals.weather.momentum` | 6 | `pin_code` | 7 days | `bronze-signals-all` + `hot-signals-clickhouse` (`signals.*`) |
+| 11 | `signals.disruptions.news` | 3 | `city_id` | 7 days | `bronze-signals-all` + `hot-signals-clickhouse` (`signals.*`) |
+| 12 | `signals.search.trends` | 3 | `city_id` | 7 days | `bronze-signals-all` + `hot-signals-clickhouse` (`signals.*`) |
+| 13 | `signals.market.competition` | 6 | `pin_code` | 7 days | `bronze-signals-all` + `hot-signals-clickhouse` (`signals.*`) |
 
-### Frozen JSON Payload Contracts (`shared/schemas.py`)
+### Canonical `SignalEnvelope` v1.0 (`shared/signal_envelope.py`)
+Every `signals.*` topic carries a uniform JSON envelope with explicit provenance, half-life time decay, and uppercase `CANONICAL_SECTIONS` deltas (`effective_delta = delta * 0.5 ** (age_minutes / half_life_minutes)`):
+
+```json
+{
+  "schema_version": "1.0",
+  "event_id": "sig-uuid4",
+  "event_ts_utc": "2026-12-07T14:05:00Z",
+  "ingested_at_utc": "2026-12-07T14:05:01Z",
+  "signal_pillar": "civic_disruptions",
+  "source_name": "google_news_rss",
+  "source_tag": "LIVE_WEB",
+  "city_id": "BOM",
+  "pin_code": null,
+  "headline": "Waterlogging reported across Western Suburbs after intense shower",
+  "severity": 0.82,
+  "half_life_minutes": 90,
+  "section_deltas": {
+    "RAINWEAR_UMBRELLA": 14.0,
+    "HOT_FOOD_BEVERAGE": 11.5,
+    "GROCERY_ESSENTIALS": 8.0
+  },
+  "raw_payload": { "link": "https://news.google.com/..." }
+}
+```
+
+### Frozen Core JSON Payload Contracts (`shared/schemas.py`)
 
 #### `weather.raw.hourly`
 ```json
@@ -177,14 +216,19 @@ spark = (
 )
 ```
 
-### Job 1: `lakehouse/stream_kafka_to_bronze.py` (Continuous Micro-Batch)
-* Reads `weather.raw.hourly`, `events.local.feed`, and `orders.pos.stream` as **three independent Structured Streaming queries** inside one Spark driver (`trigger(processingTime="15 seconds")`).
-* Parses JSON schema cleanly, preserves `raw_json` string column for full audit replay, adds `ingested_at_utc`, and appends to `geosurge_lake.bronze.*`.
-* Checkpoints stored in `file:///var/lib/spark-checkpoints/bronze/{stream_name}/` (named volume `spark_checkpoints` for atomic POSIX renames, avoiding SeaweedFS S3 directory-marker conflicts on Spark 4.1 `verifyNewCheckpointDirectory`).
+### Job 1: `lakehouse/stream_kafka_to_bronze.py` (Continuous Micro-Batch — `spark-bronze`, `:4040`)
+* Runs **four independent Structured Streaming queries** inside the `spark-bronze` driver (`trigger(processingTime="15 seconds")`):
+  1. `bronze-weather` (`weather.raw.hourly` → `geosurge_lake.bronze.weather_raw`)
+  2. `bronze-events` (`events.local.feed` → `geosurge_lake.bronze.events_raw`)
+  3. `bronze-orders` (`orders.pos.stream` → `geosurge_lake.bronze.pos_orders`)
+  4. **`bronze-signals-all` (`subscribePattern="signals\\..*"` → `geosurge_lake.bronze.signal_events_raw`)** — automatically ingests all 9 current `signals.*` topics and any future plugin topic without code changes.
+* Preserves `raw_json` for audit replay; checkpoints stored in `file:///var/lib/spark-checkpoints/bronze/{stream_name}/`.
 
-### Job 2: `lakehouse/stream_hot_actuals_to_clickhouse.py` (Hot Path `< 10s`)
-* Reads `orders.pos.stream` with a **1-minute tumbling window** (`withWatermark("event_ts_utc", "2 minutes")`) in `outputMode("update")` grouped by `(pin_code, city_id, cohort, window_start_utc)` (`trigger(processingTime="5 seconds")`).
-* Uses `foreachBatch` + `clickhouse-connect` to upsert cumulative minute totals (`updated_at_utc = now()`) into ClickHouse `geosurge_olap.hot_orders_minute` (`ReplacingMergeTree(updated_at_utc)`), ensuring `< 10s` visibility with zero double-counting.
+### Job 2: `lakehouse/stream_hot_signals_to_clickhouse.py` (Unified Hot Path `< 10s` — `spark-hot-olap`, `:4041`)
+* Replaces the single-stream legacy runner inside a dedicated `spark-hot-olap` JVM (`1280m` cap) with **two parallel Structured Streaming queries**:
+  1. **POS Velocity (`5s` micro-batch):** `orders.pos.stream` tumbling 1-minute watermark window → ClickHouse `geosurge_olap.hot_orders_minute` (`ReplacingMergeTree(updated_at_utc)`).
+  2. **Live Pillar Signals (`10s` micro-batch):** `subscribePattern="signals\\..*"` → normalized via `normalize_signal_row_for_clickhouse()` (preserving valid `SignalEnvelope` v1.0 rows and adapting legacy payloads into canonical uppercase section deltas) → ClickHouse `geosurge_olap.live_pillar_signals` (`ReplacingMergeTree(ingested_at_utc)`).
+  *(Legacy `lakehouse/stream_hot_actuals_to_clickhouse.py` remains preserved for backwards compatibility.)*
 
 ### Job 3: `lakehouse/batch_medallion_silver_gold.py` (Hourly Incremental `MERGE INTO`)
 * Invoked hourly by Airflow 3.4.0 (`dag_hourly_medallion_and_score.py`) or manually via CLI `--lookback-hours 6` (output write window; reads `lookback_hours + 168` hours of Silver history to compute 24h/168h lags and 7-day rolling features).
@@ -264,6 +308,27 @@ CREATE TABLE IF NOT EXISTS geosurge_lake.bronze.pos_orders (
     raw_json STRING
 ) USING iceberg
 PARTITIONED BY (days(event_ts_utc), city_id)
+TBLPROPERTIES ('format-version'='2', 'write.parquet.compression-codec'='zstd');
+
+-- BRONZE SIGNALS: Unified auto-discovered landing table for all `signals.*` topics
+CREATE TABLE IF NOT EXISTS geosurge_lake.bronze.signal_events_raw (
+    event_id STRING,
+    schema_version STRING,
+    event_ts_utc TIMESTAMP,
+    ingested_at_utc TIMESTAMP,
+    kafka_topic STRING,
+    signal_pillar STRING,
+    source_name STRING,
+    source_tag STRING,
+    city_id STRING,
+    pin_code STRING,
+    headline STRING,
+    severity DOUBLE,
+    half_life_minutes INT,
+    section_deltas_json STRING,
+    raw_json STRING
+) USING iceberg
+PARTITIONED BY (days(event_ts_utc), signal_pillar)
 TBLPROPERTIES ('format-version'='2', 'write.parquet.compression-codec'='zstd');
 
 -- SILVER: Deduplicated, hourly conformed spatio-temporal spine
@@ -447,9 +512,42 @@ SELECT
     coalesce(s.ad_spend_inr, 0.0) AS ad_spend_inr,
     coalesce(s.active_multiplier, a.avg_active_multiplier, 1.0) AS active_multiplier,
     greatest(a.updated_at_utc, coalesce(s.updated_at_utc, a.updated_at_utc)) AS updated_at_utc
-FROM geosurge_olap.hourly_actuals AS a FINAL
-LEFT JOIN geosurge_olap.gold_demand_scores AS f FINAL
-    ON a.city_id = f.city_id AND a.pin_code = f.pin_code AND a.hour_utc = f.forecast_hour_utc
-LEFT JOIN geosurge_olap.hourly_ad_spend AS s FINAL
-    ON a.city_id = s.city_id AND a.pin_code = s.pin_code AND a.hour_utc = s.hour_utc;
+-- 4. Unified Hot Pillar Signals (10s Spark micro-batch from `signals.*`, 14-day TTL)
+CREATE TABLE IF NOT EXISTS geosurge_olap.live_pillar_signals (
+    event_id String,
+    schema_version LowCardinality(String),
+    event_ts_utc DateTime('UTC'),
+    ingested_at_utc DateTime('UTC'),
+    kafka_topic LowCardinality(String),
+    signal_pillar LowCardinality(String),
+    source_name LowCardinality(String),
+    source_tag LowCardinality(String),
+    city_id LowCardinality(String),
+    pin_code LowCardinality(String),
+    headline String,
+    severity Float32,
+    half_life_minutes UInt16,
+    section_deltas_json String
+) ENGINE = ReplacingMergeTree(ingested_at_utc)
+PARTITION BY toYYYYMM(event_ts_utc)
+ORDER BY (city_id, pin_code, signal_pillar, event_ts_utc, event_id)
+TTL event_ts_utc + INTERVAL 14 DAY;
 ```
+
+---
+
+## 2.7 Zero-Touch Extensibility: Add Source #12 in 3 Steps
+
+Because `spark-bronze`, `spark-hot-olap`, `score_seven_pillar_signals()`, and the Command Center waterfall all auto-discover unknown `signal_pillar` values from `signals.*` topics, onboarding a brand-new external feed (for example, `flight_delays`) requires **zero changes** to Spark, Iceberg, ClickHouse, FastAPI, or React:
+
+1. **Write a ~40-line Connector (`ingestion/flight_delay_connector.py`):** Subclass `BaseSignalConnector`, fetch your feed, wrap items with `build_signal_envelope(signal_pillar="flight_delays", source_tag="LIVE_WEB", section_deltas={"HOT_FOOD_BEVERAGE": 12.0, "ELECTRONICS_ACCESSORIES": 10.0}, ...)`, and publish to topic `signals.travel.flights`.
+2. **Register the CLI Name (`ingestion/connector_main.py` & `shared/signal_envelope.py`):** Add `"flight-delays"` to `CONNECTOR_DISPATCH` and `CONNECTOR_REGISTRY`, plus `signals.travel.flights` in `infra/kafka/init_topics.sh`.
+3. **Add a 4-line Service Entry in `docker-compose.yml`:**
+   ```yaml
+   connector-flight-delays:
+     <<: *connector-base
+     container_name: geosurge-connector-flight-delays
+     command: ["python", "-m", "ingestion.connector_main", "--connector", "flight-delays"]
+   ```
+
+Once started, `spark-bronze` and `spark-hot-olap` automatically discover `signals.travel.flights` via `subscribePattern="signals\\..*"`, ClickHouse serves it in `live_pillar_signals`, `score_seven_pillar_signals()` renders it dynamically as an `[Auto-Discovered]` waterfall bar, and the Command Center updates the winning section immediately.

@@ -803,9 +803,15 @@ def score_seven_pillar_signals(
             },
         )
         events_in_pillar = pillar_buckets.get(pid, [])
-        # Pick highest-impact signal for headline summary
+        # Pick highest-impact signal for headline summary (prioritizing active circuit-breaker vetoes)
         lead = (
-            max(events_in_pillar, key=lambda e: abs(e["effective_deltas"].get(winner_sec, 0.0)) + e["severity_score"])
+            max(
+                events_in_pillar,
+                key=lambda e: (
+                    1 if min(e["effective_deltas"].values(), default=0.0) <= -45.0 else 0,
+                    abs(e["effective_deltas"].get(winner_sec, 0.0)) + abs(e["top_delta_pts"]) * 0.25 + e["severity_score"],
+                ),
+            )
             if events_in_pillar
             else None
         )

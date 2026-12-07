@@ -1,8 +1,8 @@
 # GeoSurge Doc 08 — Multi-Factor Product Assortment, 13×39 SKU Subgroup Taxonomy & Signal Fusion Architecture
 
-> **Implementation Status:** **Implemented & Verified** across `shared/`, `ingestion/`, `infra/kafka/`, `engine/`, `dashboard/`, and `tests/`, strictly obeying all 10 Hard Architectural Guardrails in `AGENT.md` (Option B layout, UTC storage with `Asia/Kolkata` window logic, hard Control-cohort isolation, and strictly REST-only Streamlit UI).
+> **Implementation Status:** **Implemented & Verified** across `shared/`, `ingestion/` (11 isolated Docker connectors), `infra/kafka/` (13 topics), `lakehouse/` (dual PySpark drivers with `subscribePattern="signals\\..*"`), `engine/`, `src/` (React/Vite Command Center `:3000`), `dashboard/` (Streamlit `:8501`), and `tests/`, strictly obeying all 10 Hard Architectural Guardrails in `AGENT.md`.
 >
-> Optional database-backed runtime factor switches and Spark Bronze/Silver/Gold expansion for the 5 new Kafka topics are clearly separated in **Section 6 (Optional Future Roadmap)**.
+> All `signals.*` topics now land automatically into Iceberg `bronze.signal_events_raw` and ClickHouse `live_pillar_signals` via regex auto-discovery. Optional PostgreSQL runtime switchboards remain clearly separated in **Section 6**.
 
 ---
 
@@ -22,44 +22,52 @@ Before wiring each marketing factor into GeoSurge, live public API availability 
 
 ---
 
-## 2. Implemented End-to-End Architecture
+## 2. Implemented End-to-End Architecture (11 Isolated Connectors + 7-Pillar Fusion)
 
-All 5 new multi-factor ingestion connectors are wired alongside the 4 frozen core Kafka topics (`weather.raw.hourly`, `events.local.feed`, `orders.pos.stream`, `dlq.ingestion.errors`) inside `ingestion/runner.py` (gated by `ENABLE_MULTI_FACTOR_CONNECTORS=true` in `.env.example`) and registered in `infra/kafka/init_topics.sh`.
+All **11 ingestion connectors** run as independent fault-isolated Docker containers (`geosurge-connector-*`, `192m` cap, `/tmp/connector.healthy` `HEALTHCHECK`) publishing into **13 Kafka topics** (`4` frozen core topics + `9` canonical `signals.*` topics carrying `SignalEnvelope` v1.0):
 
 ```text
-  External Live APIs (Optional Keys)            1st-Party Webhooks (X-API-Key)
-  • Open-Meteo (Weather/AQI)                    • POST /api/v1/ingest/orders (POS)
-  • CricketData / TheSportsDB / Football-Data   • POST /api/v1/ingest/wms-inventory
-  • TomTom v4 / HERE v7 (Traffic)               • POST /api/v1/ingest/clickstream
-  • Nager.Date / Ticketmaster / OSM Overpass                   │
+  Keyless Live Web Feeds (LIVE_WEB)             API/Calendar & 1st-Party Webhooks
+  • Open-Meteo (past_days=7 + forecast_days=2)  • CricketData / TheSportsDB / TomTom / HERE
+  • Google News RSS (BLR / BOM / DEL alerts)    • Nager.Date / Ticketmaster / OSM Overpass
+  • Google Trends India RSS (search spikes)     • POST /api/v1/ingest/{orders,wms,clickstream}
                        │                                       │
                        ▼                                       ▼
-        ingestion/runner.py (5 New + 3 Core)     engine/services/assortment_service.py
-        • sports_schedule_poller.py              • Live TTL Override Cache (WMS & Clickstream)
-        • traffic_poller.py                      • 10-Min External API Response Cache
-        • wms_inventory_feeder.py                • Deterministic Synthetic Fallback
-        • clickstream_simulator.py                             │
-        • nearby_events_poller.py                              ▼
-                       │                         shared/product_assortment.py
-                       ▼                         (Pure Stdlib 7-Factor Scoring Engine)
-          Apache Kafka 4.4.0 (UTC)               • 13 Categories x 39 Subcategories
-          Core: weather.raw.hourly               • Apriori Market-Basket Lift Miner
-                events.local.feed                • Hard WMS OOS Gate + Near-Expiry Boost
-                orders.pos.stream                              │
-                dlq.ingestion.errors                           ▼
-          New:  signals.sports.schedule          FastAPI (`engine/routers/assortment.py`)
-                signals.road.traffic             • GET /api/v1/assortment/recommendations
-                signals.wms.inventory            • GET /api/v1/assortment/signals/{pin_code}
-                signals.app.clickstream          • GET /api/v1/assortment/data-sources
-                signals.nearby.pois              • GET /api/v1/assortment/catalog
+    11 Isolated Docker Connectors (x-connector-base)     engine/services/assortment_service.py
+    • weather, events, pos, sports, traffic, wms,        • ClickHouse `live_pillar_signals FINAL`
+      clickstream, nearby-pois, civic-news,              • Live TTL Override Cache (WMS/Clickstream)
+      search-trends, market-pulse                        • Live Web Collector Cache (`seven_pillar_runtime.py`)
+                       │                                       │
+                       ▼                                       ▼
+          Apache Kafka 4.4.0 (13 Topics)          shared/signal_envelope.py + product_assortment.py
+          Core:    weather.raw.hourly             • 7 Pillars + [Auto-Discovered] Plugin Pillars
+                   events.local.feed              • Exponential Half-Life Decay (0.5^(age/half_life))
+                   orders.pos.stream              • 13 Categories x 39 Subcategories + Apriori Lift
+                   dlq.ingestion.errors           • Dark-Store Calibrated WMS Stock Cover & OOS Veto
+          Signals: signals.* (9 topics)                        │
+                       │                                       ▼
+          ┌────────────┴────────────┐             FastAPI (`engine/routers/assortment.py`) + Bridge (:3099)
+          ▼                         ▼             • GET  /api/v1/assortment/seven-pillar/{pin_code}
+    spark-bronze (:4040)      spark-hot-olap      • GET  /api/v1/assortment/connectors
+    signals.* -> Iceberg      signals.* -> CH     • POST /api/v1/assortment/refresh-live-signals
+    bronze.signal_events_raw  live_pillar_signals • POST /api/v1/assortment/simulate-signal
+                                                  • GET  /api/v1/assortment/{recommendations,signals,data-sources,catalog}
                                                                │
-                                                               ▼ (Strictly REST-only, Guardrail #9)
-                                                 Streamlit View 5 (`dashboard/views/product_assortment.py`)
-                                                 • 7-Factor Feed Status Matrix & Attribution Chart
-                                                 • 13x39 Subcategory & Variation Drilldown
-                                                 • Basket Bundles, Clickstream, Sports/Traffic/POIs, WMS Ledger
-                                                 • Streamlined 1-Click CSV & Ad-Ready JSON Exports
+                                         ┌─────────────────────┴──────────────────────┐
+                                         ▼                                            ▼
+                          React/Vite Command Center (:3000)            Streamlit View 5 (:8501)
+                          • 7-Pillar Contribution Waterfall            • 7-Factor Feed Matrix
+                          • Conclusion Diff Strip & Stock Veto         • 13x39 Subgroup Drilldown
+                          • 6-Preset Real-Time Signal Injector         • Basket Bundles & WMS Ledger
+                          • High-Density Stream Inspector Table        • 1-Click CSV / JSON Exports
+                          • 11-Container Docker Fleet Health Tab
 ```
+
+### Provenance Tagging & 7-Pillar Decay Scoring (`shared/signal_envelope.py` & `shared/seven_pillar_runtime.py`)
+- **Explicit Provenance Tags:** Every signal is tagged `LIVE_WEB` (Open-Meteo, Google News RSS, Google Trends RSS), `CALENDAR_GEO` (Indian holidays/fixtures/POIs), `LIVE_DOCKER_ML` (LightGBM/SHAP), `LIVE_DOCKER_OPS` (ClickHouse/merchant webhooks), or `CAUSAL_SYNTHETIC` (dark-store stock/competitor ETA simulation when private feeds are unconfigured).
+- **Exponential Half-Life Decay:** Each `SignalEnvelope` v1.0 carries `half_life_minutes` so recent shocks dominate while older events decay smoothly: $\Delta_{\text{eff}} = \Delta \cdot 0.5^{\text{age\_min} / \text{half\_life\_min}}$.
+- **Auto-Discovered Plugin Pillars:** Any unknown `signal_pillar` arriving on a `signals.*` topic (e.g., `flight_delays` from Connector #12) is scored and displayed dynamically alongside the 7 core pillars with zero schema migrations.
+- **Dark-Store Supply Circuit Breaker:** Sections with `< 15%` calibrated stock cover (`OUT_OF_STOCK` or critically low dark-store units) are automatically vetoed, pivoting the winning ad recommendation to the highest-scoring in-stock backup section.
 
 ### Shared Contract Layer (`shared/schemas.py` & `shared/pos_adapters.py`)
 - **`SkuCategory` (`StrEnum`):** Expanded from 6 to all **13 categories** without breaking any existing frozen event contracts (`WeatherReading`, `LocalEvent`, `PosOrderEvent`, `DemandPrediction`, `TriggerDecisionEvent`).
@@ -156,42 +164,43 @@ Implemented in `shared/product_assortment.py` (`score_product_ranges_for_pin`) a
 
 ## 5. Implemented REST API, Dashboard View 5 & Streamlined Export
 
-### 5.1 FastAPI Endpoints (`engine/routers/assortment.py` & `engine/routers/ingest.py`)
+### 5.1 FastAPI & Local Bridge Endpoints (`engine/routers/assortment.py`, `scripts/preview_server.py`)
 | Method & Route | Auth | Purpose |
 | :--- | :--- | :--- |
+| `GET /api/v1/assortment/seven-pillar/{pin_code}` | Public read | Real-time 7-pillar (+ auto-discovered) waterfall breakdown, active `SignalEnvelope` stream events, calibrated dark-store stock cover, baseline vs. live conclusion diff, 6 simulation presets, and 11-connector fleet metadata. |
+| `GET /api/v1/assortment/connectors` | Public read | Live registry of all 11 isolated Docker connector containers, Kafka topics, provenance tags, RAM caps, and refresh cadences. |
+| `POST /api/v1/assortment/refresh-live-signals` | Public / UI | Force-refreshes live keyless web collectors (Open-Meteo 7d+2d, Google News RSS, Google Trends RSS) and returns updated 7-pillar evaluation. |
+| `POST /api/v1/assortment/simulate-signal` | Public / UI | Injects a preset shock (e.g., Monsoon Flash Flood, Dengue Health Alert, IPL Thriller, Stockout Circuit Breaker, Competitor ETA Surge, or Plugin #12 Flight Delays), custom envelope, or resets to live baseline—immediately returning the before/after `conclusion_diff`. |
 | `GET /api/v1/assortment/recommendations` | Public read | Ranked 13-category × 39-subcategory recommendations across a city (`city_id=ALL\|BLR\|BOM\|DEL`) or single `pin_code`, with factor breakdown, WMS gate, hero subgroups, variations, bundles & ad hooks. |
 | `GET /api/v1/assortment/signals/{pin_code}` | Public read | Full 7-factor telemetry breakdown for one pin code including sports fixtures, traffic flow, clickstream trending/zero-result queries, POS basket rules, nearby POIs, and the full 39-subgroup dark-store WMS stock ledger. |
-| `GET /api/v1/assortment/data-sources` | Public read | Live vs. synthetic runtime mode status across all 7 signal feeds (reflecting configured `.env` keys and active live webhook overrides). |
+| `GET /api/v1/assortment/data-sources` | Public read | Live vs. synthetic runtime mode status across all signal feeds (including `connector_container` mapping). |
 | `GET /api/v1/assortment/catalog` | Public read | Complete 13-category × 39-subcategory × product-variation catalog with MRP, margin %, and ad hooks. |
-| `POST /api/v1/ingest/wms-inventory` | `X-API-Key` | Push live dark-store WMS inventory snapshots per pin code; updates the in-memory live TTL override cache (`assortment_service.py`) and publishes to `signals.wms.inventory` when Kafka is connected. |
-| `POST /api/v1/ingest/clickstream` | `X-API-Key` | Push live rolling 15-minute app search & clickstream telemetry per pin code; updates the live TTL override cache and publishes to `signals.app.clickstream`. |
+| `POST /api/v1/ingest/wms-inventory` | `X-API-Key` | Push live dark-store WMS inventory snapshots per pin code; updates live TTL override cache and publishes to `signals.wms.inventory`. |
+| `POST /api/v1/ingest/clickstream` | `X-API-Key` | Push live rolling 15-minute app search & clickstream telemetry per pin code; updates live TTL override cache and publishes to `signals.app.clickstream`. |
 
-### 5.2 Streamlit Command Center View 5 & Streamlined Export (`dashboard/views/product_assortment.py`)
-- Strictly REST-only via `dashboard/api_client.py` (Guardrail #9 — zero DB/ML imports).
-- **Interactive Modules:**
-  1. Collapsible **7-Factor Live API vs. Synthetic Status Matrix**.
-  2. **Pin-Code KPI Strip** (Primary `sku_theme` + `sku_subgroup`, Marketing Action, Road Traffic Level & Rider Delay, 39-SKU WMS OOS/Near-Expiry Guard).
-  3. **7-Factor Stacked Attribution Bar Chart** across all 13 categories.
-  4. **5 Deep-Dive Tabs:** Ranked Product Ranges & Subcategory/Variation Drilldown, POS Market Basket Bundles, App Search & Clickstream (Trending + Zero-Result Queries), Sports/Traffic/Nearby POIs, and Filterable 39-Subgroup WMS Stock Ledger.
-  5. **Streamlined 1-Click Export Bar:**
-     - **Pin Assortment Report (CSV):** Flat table of all 13 ranked categories, composite scores, factor attribution columns, WMS gate statuses, top `sku_subgroup`, hero variations, and suggested ad headlines.
-     - **Ad-Ready Campaign Payload (JSON):** Structured JSON bundle containing the selected pin's actionable ranges (`AGGRESSIVE_BOOST` / `TARGETED_CROSS_SELL`), suppressed OOS categories, hero subgroups/variations, cross-sell bundles, and signal provenance for direct handoff to ad platforms or downstream pipelines.
-     - **Metro City-Wide Summary (CSV):** All pin codes in the active metro filter (`ALL` / `BLR` / `BOM` / `DEL`) with primary category, primary subgroup, marketing action, and top score.
+### 5.2 Real-Time Signal-to-Conclusion Command Center (`src/components/SignalImpactWorkspace.tsx`) & Streamlit View 5
+- **React/Vite Command Center (`:3000`):** Embeds `SignalImpactWorkspace` directly inside `StrategicBriefView`:
+  1. **Conclusion Diff Strip:** Shows live baseline vs. post-shock winning section, score delta, stock-veto pivot banner, and 1-click `Refresh Live Web Feeds` / `Reset to Live Baseline`.
+  2. **7-Pillar (+ Auto-Discovered) Contribution Waterfall:** Breaks down how Weather Momentum, Civic Disruptions, Search Trends, Market Pulse, Events/Calendar, Ops & Inventory, and ML Forecast (plus any `[Auto-Discovered]` plugin pillar) drive the active winner with tabular-nums alignment.
+  3. **Real-Time Signal Injector (6 Presets):** One-click shock injection demonstrating live conclusion pivoting, `< 15%` stock-veto circuit breaker fallback, and zero-touch Plugin #12 (`flight_delays`) auto-discovery.
+  4. **High-Density Stream Inspector & 11-Connector Fleet Tabs:** Filterable by provenance tag (`LIVE_WEB`, `CALENDAR_GEO`, `LIVE_DOCKER_ML`, `LIVE_DOCKER_OPS`, `CAUSAL_SYNTHETIC`) with search + empty-state reset, plus the full 11-container Docker fleet health/topic matrix.
+- **Streamlit View 5 (`dashboard/views/product_assortment.py`, `:8501`):** Strictly REST-only via `dashboard/api_client.py` (Guardrail #9) with 7-factor stacked attribution, 13×39 subgroup drilldown, basket bundles, WMS ledger, and 1-click CSV/JSON exports.
 
-### 5.3 Verification Coverage (`tests/test_multi_factor_assortment.py`)
-- Verifies all 13 categories × 39 subcategories & variations, live external API response parsers (CricketData, TheSportsDB, TomTom v4, HERE v7, Nager.Date, Ticketmaster, Overpass), context-conditioned market-basket mining & ranking, strict WMS out-of-stock suppression & near-expiry prioritization, collision-free POS adapter keyword classification across all 13 categories, and Guardrail #9 AST import isolation in `dashboard/`.
+### 5.3 Verification Coverage
+- `tests/test_signal_connectors.py` — `SignalEnvelope` v1.0 schema, half-life decay, auto-discovered pillars, RSS parsers, `BoundedSeenCache`, and all 11 connector CLI dispatch targets.
+- `tests/test_lakehouse_pipeline.py` — 13 Kafka topics, Iceberg `bronze.signal_events_raw`, ClickHouse `live_pillar_signals`, `docker-compose.yml` 11-connector isolation + dual Spark services, and `normalize_signal_row_for_clickhouse()`.
+- `tests/test_seven_pillar_api.py` — Live collector caching, causal weather→market coupling, 6 preset injections (including stock-veto pivot & Plugin #12), ClickHouse row conversion, and preview/FastAPI endpoint parity.
+- `src/lib/signalImpactLogic.test.ts` — TypeScript waterfall normalization, source-tag filtering, empty-state handling, and conclusion diff summaries.
 
 ---
 
 ## 6. Optional Future Roadmap (Not Yet Implemented)
 
-The items below are intentionally deferred as optional next-phase enhancements and are **not** currently deployed:
+The items below are intentionally deferred as optional next-phase enhancements:
 
 1. **PostgreSQL Runtime Factor Switchboard (`factor_switches` + `sku_subgroup_catalog`):**
-   - Alembic migration `0002` adding Postgres-persisted per-factor ON/OFF toggles (`weather_precip`, `weather_heat`, `air_quality`, `sports_schedule`, `road_traffic`, `wms_inventory`, `pos_basket_affinity`, `clickstream_search`, `nearby_events_pois`) and `weight_multiplier` (`0.00`–`2.00`), exposed via `GET/PATCH /api/v1/factors/switches`.
-   - Counterfactual feature masking inside `forecasting/score.py` so disabling a factor zeroes its LightGBM `spike_score` & SHAP bar without retraining.
-2. **Lakehouse & ClickHouse Expansion for the 5 New Kafka Topics:**
-   - Extend `lakehouse/stream_kafka_to_bronze.py` and `batch_medallion_silver_gold.py` to land `signals.sports.schedule`, `signals.road.traffic`, `signals.wms.inventory`, `signals.app.clickstream`, and `signals.nearby.pois` into Iceberg Bronze/Silver/Gold + weekly Spark FP-Growth `gold.sku_basket_affinity`.
-   - Add ClickHouse `ReplacingMergeTree` hot tables (`hot_clickstream_5m`, `hot_wms_inventory`) following Guardrail #3 (no streaming stream-to-stream joins).
+   - Alembic migration adding Postgres-persisted per-factor ON/OFF toggles and `weight_multiplier` (`0.00`–`2.00`), exposed via `GET/PATCH /api/v1/factors/switches`.
+2. **Confluent Schema Registry & Debezium CDC:**
+   - Avro/Protobuf wire schema enforcement on Kafka topics and CDC log tailing from merchant OMS/WMS PostgreSQL databases.
 3. **Subgroup-Level Hysteresis & Ad Adapter Routing:**
    - Extend `AdRule` and `engine/services/hysteresis.py` to optionally pin a specific `sku_subgroup` in outbound Meta/Google webhook payloads alongside `sku_theme`.

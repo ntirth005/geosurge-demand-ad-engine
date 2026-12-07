@@ -87,7 +87,7 @@ export const SignalImpactWorkspace: React.FC<SignalImpactWorkspaceProps> = ({
   const pipelineLabel =
     data.pipeline_mode === 'docker_clickhouse_live'
       ? 'ClickHouse Live OLAP (live_pillar_signals)'
-      : 'Live Web Collectors + Causal Pulse (Schema v1.0)';
+      : 'Live Web Collectors + Causal Pulse';
 
   return (
     <section
@@ -567,13 +567,13 @@ export const SignalImpactWorkspace: React.FC<SignalImpactWorkspaceProps> = ({
             <table className="w-full border-collapse text-[12px] bg-surface">
               <thead>
                 <tr className="bg-surface-subtle border-b border-border text-[11.5px] font-semibold text-ink-secondary h-9">
-                  <th className="px-3 text-left whitespace-nowrap">Docker Container</th>
-                  <th className="px-3 text-left whitespace-nowrap">Ingestion Archetype</th>
-                  <th className="px-3 text-left">Provider</th>
-                  <th className="px-3 text-left whitespace-nowrap">Kafka Topic(s)</th>
-                  <th className="px-3 text-right whitespace-nowrap">Cadence</th>
-                  <th className="px-3 text-left whitespace-nowrap">Source Tag</th>
-                  <th className="px-3 text-right whitespace-nowrap">RAM Cap</th>
+                  <th className="px-2.5 text-left whitespace-nowrap">Docker Container</th>
+                  <th className="px-2.5 text-left">Ingestion Archetype</th>
+                  <th className="px-2.5 text-left">Provider</th>
+                  <th className="px-2.5 text-left">Kafka Topic(s)</th>
+                  <th className="px-2.5 text-right whitespace-nowrap">Cadence</th>
+                  <th className="px-2.5 text-left whitespace-nowrap">Source Tag</th>
+                  <th className="px-2.5 text-right whitespace-nowrap">RAM</th>
                 </tr>
               </thead>
               <tbody>
@@ -582,20 +582,24 @@ export const SignalImpactWorkspace: React.FC<SignalImpactWorkspaceProps> = ({
                   return (
                     <tr
                       key={conn.connector_id}
-                      className="h-10 border-b border-border last:border-b-0 hover:bg-[#fafbfd]"
+                      className="border-b border-border last:border-b-0 hover:bg-[#fafbfd]"
                     >
-                      <td className="px-3 font-mono text-[11.5px] font-semibold text-ink whitespace-nowrap">
+                      <td className="py-2 px-2.5 font-mono text-[11px] font-semibold text-ink whitespace-nowrap">
                         {conn.container_name}
                       </td>
-                      <td className="px-3 text-ink-secondary whitespace-nowrap">{conn.archetype}</td>
-                      <td className="px-3 text-ink-secondary">{conn.provider}</td>
-                      <td className="px-3 font-mono text-[11.5px] text-ink-muted whitespace-nowrap">
+                      <td className="py-2 px-2.5 text-ink-secondary max-w-[200px] leading-snug">
+                        {conn.archetype}
+                      </td>
+                      <td className="py-2 px-2.5 text-ink-secondary max-w-[210px] leading-snug">
+                        {conn.provider}
+                      </td>
+                      <td className="py-2 px-2.5 font-mono text-[11px] text-ink-muted max-w-[210px] break-words leading-snug">
                         {conn.kafka_topics.join(', ')}
                       </td>
-                      <td className="px-3 text-right font-mono tabular-nums text-ink whitespace-nowrap">
+                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-ink whitespace-nowrap">
                         {conn.cadence_label}
                       </td>
-                      <td className="px-3 whitespace-nowrap">
+                      <td className="py-2 px-2.5 whitespace-nowrap">
                         <span
                           className={`inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold ${tagMeta.textClass}`}
                         >
@@ -607,7 +611,7 @@ export const SignalImpactWorkspace: React.FC<SignalImpactWorkspaceProps> = ({
                           {conn.source_tag}
                         </span>
                       </td>
-                      <td className="px-3 text-right font-mono tabular-nums text-ink-muted whitespace-nowrap">
+                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-ink-muted whitespace-nowrap">
                         {conn.mem_limit}
                       </td>
                     </tr>

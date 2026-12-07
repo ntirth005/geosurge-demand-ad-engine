@@ -10,6 +10,7 @@
 [![Apache Airflow 3.4](https://img.shields.io/badge/Airflow-3.4.0-017CEE?logo=apacheairflow)](https://airflow.apache.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi)](https://fastapi.tiangolo.com)
 [![Streamlit 1.67](https://img.shields.io/badge/Streamlit-1.67.0-FF4B4B?logo=streamlit)](https://streamlit.io)
+[![React + Vite](https://img.shields.io/badge/React_19_+_Vite-Command_Center-61DAFB?logo=react&logoColor=black)](https://react.dev)
 
 ---
 
@@ -33,29 +34,45 @@ GeoSurge is intentionally architected to reflect **production distributed-system
 2. **Counterfactual ML + Zero-POS Cold-Start Readiness:** Predicting total orders confuses a normal Friday 8 PM dinner rush with an external shock. GeoSurge trains **LightGBM** to isolate *exogenous weather/AQI/event lift* above expected baseline seasonality, outputting an interpretable `0–100 Spike Score`, standardized `primary_driver_category` (`RAIN`/`HEAT`/`AQI`/`EVENT`), and **SHAP driver attributions**—and automatically falls back to a deterministic physics prior (`cold_start_prior_v1`) for newly onboarded pins with `< 14` days of POS history (ingested via built-in Shopify, Petpooja, and UrbanPiper webhook adapters).
 3. **Control-Systems Discipline, Supply Protection & Graduated Autonomy:** Automated bidding without guardrails causes costly bid flapping or ads during dark-store stockouts. GeoSurge implements a formal **Hysteresis State Machine** (`IDLE` → `BOOST_ACTIVE` → `COOLDOWN`), a **Dark-Store Supply & Rider-ETA Circuit Breaker** (suppressing/resetting boosts when capacity `>= 85%` or ETA `> 35 min`, with `TREATMENT`-only spillover recommendations), **Driver-to-SKU Creative Routing**, **Graduated Autonomy** (`SHADOW` → `APPROVAL_REQUIRED` 1-click Slack/WhatsApp/UI → `AUTONOMOUS`), daily IST spend caps, deterministic UUIDv5 `Idempotency-Key` headers, and **HMAC-SHA256** webhook signatures.
 4. **Causal ROI Proof via Geo-Holdout:** Thirty metro pin codes are stratified into **15 Treatment** (automated boosts active) and **15 Control** (hard-suppressed `SUPPRESSED_CONTROL`) cohorts so incremental Return on Ad Spend (**iROAS**) is statistically validated with Welch's t-test.
-5. **16 GB Local-First, Cluster-Ready & Cloud-Deployable Design:** Modular Docker Compose profiles keep solo developer RAM under 10 GB, a 3-laptop LAN override scales across 48 GB, and three cloud paths cover `$0` Cloud-Lite, Single-VM HTTPS, and commercial managed-cloud scale-out. *(Post-MVP Future Scope: Quick-Commerce Retail Media & WhatsApp/Push triggers, plus Multi-Tenant SaaS isolation, zero-sum budget reallocation, and automated weekly executive ROI digests.)*
+5. **Real-World Micro-Connector Isolation & Zero-Touch Extensibility:** Rather than packing all scrapers into one brittle container, GeoSurge runs **11 isolated Docker connector containers** (`192 MB` RAM cap, shared base image `geosurge-connectors:latest`, individual Docker `HEALTHCHECK` heartbeats) publishing a canonical **`SignalEnvelope` v1.0** contract to **13 Kafka topics**. Both PySpark streaming drivers subscribe via regex (`subscribePattern="signals\\..*"`), so adding Source #12 requires **zero changes** to Spark, Iceberg, ClickHouse, or the UI.
+6. **Honest Big-Tech Parity & Provenance Discipline:** Every live signal carries an explicit provenance tag (`LIVE_WEB`, `CALENDAR_GEO`, `LIVE_DOCKER_ML`, `LIVE_DOCKER_OPS`, or `CAUSAL_SYNTHETIC`). Proprietary dark-store WMS stock, first-party POS orders, and competitor delivery ETAs are honestly tagged as `CAUSAL_SYNTHETIC` unless live merchant webhooks are wired—never misrepresented as public APIs. *(Production scale-out beyond single-node Docker would add Confluent Schema Registry, Debezium CDC, Kubernetes HPA, and Prometheus Alertmanager.)*
+7. **16 GB Local-First, Cluster-Ready & Cloud-Deployable Design:** Modular Docker Compose profiles keep solo developer RAM under 10 GB, a 3-laptop LAN override scales across 48 GB, and three cloud paths cover `$0` Cloud-Lite, Single-VM HTTPS, and commercial managed-cloud scale-out.
 
 ---
 
 ## 3. High-Level Architecture
 
 ```text
-Open-Meteo Weather/AQI ──┐
-Local Events & Holidays ─┼─▶ Kafka 4.4.0 (KRaft) ─▶ PySpark 4.1.4 (Streaming + Batch)
-Causal POS Simulator ────┘          │                        │
-                                    │                        ▼
-                            [DLQ Topic]          Apache Iceberg 1.12.0 (SeaweedFS S3)
-                                                 Bronze ──▶ Silver ──▶ Gold Features
-                                                                          │
-                                                 Airflow 3.4.0 ──▶ LightGBM + SHAP
-                                                                          │
-                                                                          ▼
-Streamlit 1.67 Dashboard ◀── FastAPI Engine + Hysteresis ◀── ClickHouse (geosurge_olap)
-   (dashboard/)                 (engine/ + Postgres 17)
-                                       │
-                                       ▼  HMAC-SHA256 Signed + Idempotent Webhooks
-                              Ad Sandbox Receiver (ad_sandbox/)
-                         [Meta Marketing v27.0 & Google Ads v26 Payloads]
+11 Isolated Connector Containers (geosurge-connectors:latest, 192m cap + HEALTHCHECK)
+├─ LIVE_WEB:     weather-poller (7d+2d) │ civic-news (RSS) │ search-trends (Google RSS)
+├─ API/CALENDAR: events-feeder │ sports-poller │ traffic-poller │ nearby-pois
+└─ OPS/SIM:      pos-simulator │ wms-inventory │ clickstream-sim │ market-pulse
+                            │
+                            ▼ (Canonical SignalEnvelope v1.0 + Core Events)
+                 Apache Kafka 4.4.0 KRaft (13 Topics + DLQ)
+                   ├── Core:    weather.raw.hourly, events.local.feed, orders.pos.stream
+                   └── Signals: signals.* (9 pillar topics — regex auto-discovered)
+                            │
+          ┌─────────────────┴──────────────────────┐
+          ▼                                        ▼
+PySpark 4.1.4 spark-bronze (:4040)       PySpark 4.1.4 spark-hot-olap (:4041)
+(stream_kafka_to_bronze.py)              (stream_hot_signals_to_clickhouse.py)
+  • 3 core streams + Query 4               • 5s orders.pos.stream -> hot_orders_minute
+    subscribePattern="signals\\..*"        • 10s signals.*        -> live_pillar_signals
+          │                                        │
+          ▼                                        ▼
+Apache Iceberg 1.12 (SeaweedFS S3)       ClickHouse OLAP (geosurge_olap)
+  • bronze.signal_events_raw               • hot_orders_minute
+  • Bronze -> Silver -> Gold               • live_pillar_signals (14d TTL)
+          │                                • gold_demand_scores
+Airflow 3.4 -> LightGBM + SHAP ────────────────────┘
+                                                   │
+                                                   ▼
+FastAPI Engine (:8000) + Postgres 17 (Hysteresis, 7-Pillar Scoring & Supply Circuit Breaker)
+          │                                        │
+          ├──▶ React/Vite Command Center (:3000)   └──▶ HMAC-SHA256 Signed Webhooks
+          │     [7-Pillar Signal-to-Conclusion]         Ad Sandbox (:8001) [Meta v27 / Google v26]
+          └──▶ Streamlit 1.67 Dashboard (:8501)
 ```
 
 ---
@@ -73,26 +90,28 @@ geosurge-demand-ad-engine/
 ├── .github/workflows/             # CI test/lint/build gates + Path B Cloud-Lite refresh cron
 ├── .env.example                   # Standardized environment variables & secrets template
 ├── pyproject.toml                 # Shared Python 3.12 dependencies, ruff & pytest config
-├── docs/                          # Complete 7-part Engineering Design Suite
+├── docs/                          # Complete 8-part Engineering Design Suite
 │   ├── 01_SYSTEM_ARCHITECTURE.md
 │   ├── 02_DATA_PIPELINE_AND_STORAGE.md
 │   ├── 03_ML_FORECASTING_ENGINE.md
 │   ├── 04_API_AND_TRIGGER_ENGINE.md
 │   ├── 05_FRONTEND_AND_OBSERVABILITY.md
 │   ├── 06_MILESTONES_AND_DEPLOYMENT.md
-│   └── 07_OPTIONAL_TYPESCRIPT_SAAS_UI.md
-├── shared/                        # Frozen Pydantic schemas, constants & pincodes.json (30 pins)
-├── infra/                         # Init scripts: kafka/, iceberg/, clickhouse/, postgres/, caddy/
-├── ingestion/                     # Open-Meteo batch poller, events feeder & causal POS simulator
-├── lakehouse/                     # PySpark 4.1.4 streaming & Medallion Silver/Gold jobs
+│   ├── 07_OPTIONAL_TYPESCRIPT_SAAS_UI.md
+│   └── 08_MULTI_SOURCE_SKU_SUBGROUP_DESIGN.md
+├── shared/                        # Schemas, SignalEnvelope v1.0, live collectors, 7-pillar runtime & pincodes.json
+├── infra/                         # Init scripts: kafka/ (13 topics), iceberg/, clickhouse/, postgres/, caddy/
+├── ingestion/                     # 11 isolated connector entrypoints (BaseSignalConnector + connector_main.py)
+├── lakehouse/                     # Dual PySpark 4.1.4 drivers (spark-bronze + spark-hot-olap) & Medallion ETL
 ├── forecasting/                   # 90-day backfill, 30-feature builder, LightGBM, SHAP & scorer
 ├── dags/                          # Apache Airflow 3.4.0 TaskFlow DAGs
-├── engine/                        # FastAPI routers, hysteresis state machine & webhook dispatcher
+├── engine/                        # FastAPI routers (incl. /assortment/seven-pillar/*), hysteresis & dispatcher
 ├── ad_sandbox/                    # Mock Meta v27.0 & Google Ads v26 webhook receiver
-├── dashboard/                     # Streamlit 1.67.0 4-view interactive command center
-├── dashboard_nextjs/              # [Optional Phase 2] Next.js 16 + TypeScript SaaS UI
-├── scripts/                       # Demo scripts (simulate_mumbai_monsoon.py) & benchmark runners
-└── tests/                         # Unit, contract, holdout-guardrail & E2E verification suites
+├── src/                           # React 19 + TypeScript Command Center (SignalImpactWorkspace, StrategicBrief)
+├── server.ts                      # Express + Vite dev/prod server (:3000) proxying Python bridge (:3099)
+├── dashboard/                     # Streamlit 1.67.0 5-view analytical command center (:8501)
+├── scripts/                       # Preview server (preview_server.py), monsoon simulator & benchmarks
+└── tests/                         # Python unittest/pytest + TS node:test suites (connectors, lakehouse, 7-pillar)
 ```
 
 ---
@@ -150,20 +169,39 @@ Never jump straight into coding from a single file. Follow this strict reading s
 
 ---
 
-## 8. Quickstart (Once Stage 1–4 Are Built)
+## 8. Quickstart
 
+### A. Interactive Command Center (Zero-Docker Local Preview)
+```bash
+# 1. Install frontend dependencies & start Express/Vite Command Center + Python 7-pillar bridge
+npm install
+npm run dev
+
+# Open http://localhost:3000 — pulls live Open-Meteo (7d+2d), Google News RSS,
+# and Google Trends RSS with real-time signal injection & 11-connector fleet inspector.
+```
+
+### B. Full Big-Data Lakehouse & 11-Connector Fleet (Docker Compose)
 ```bash
 # 1. Configure local environment
 cp .env.example .env
 
-# 2. Start foundational infrastructure (Kafka, SeaweedFS, Iceberg REST, ClickHouse, Postgres)
+# 2. Start foundational infrastructure (Kafka 13 topics, SeaweedFS, Iceberg REST, ClickHouse, Postgres)
 docker compose --profile core up -d
 
-# 3. Run the live Mumbai Monsoon end-to-end demonstration
-python scripts/simulate_mumbai_monsoon.py --pin-code 400053 --rain-mm 24.5 --duration-min 5
+# 3. Start the 11 isolated connector containers + dual PySpark drivers (spark-bronze & spark-hot-olap)
+docker compose --profile core --profile streaming up -d
 
-# 4. Open Streamlit Command Center & FastAPI Swagger Docs
-# UI:      http://localhost:8501
-# Swagger: http://localhost:8000/docs
-# Sandbox: http://localhost:8001/sandbox/campaigns
+# 4. Verify all 11 connector container healthchecks
+docker ps --filter "name=geosurge-connector-" --format "table {{.Names}}\t{{.Status}}"
+
+# 5. Start serving APIs & dashboards
+docker compose --profile core --profile serving up -d
+
+# Endpoints:
+# React Command Center:  http://localhost:3000
+# FastAPI Swagger Docs:  http://localhost:8000/docs
+# Ad Sandbox Campaigns:  http://localhost:8001/sandbox/campaigns
+# Spark Bronze / Hot UI: http://localhost:4040  |  http://localhost:4041
+# Streamlit Dashboard:   http://localhost:8501
 ```
