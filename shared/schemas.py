@@ -405,3 +405,50 @@ class ClickstreamIngestRequest(BaseModel):
     zero_result_queries: list[dict[str, Any]] = Field(default_factory=list)
     total_searches_15m: int = Field(default=0, ge=0, le=10000000)
 
+
+class SignalEnvelopeModel(BaseModel):
+    """Versioned v1.0 canonical Kafka contract for all `signals.*` topics."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: str = Field(default="1.0", min_length=1, max_length=16)
+    event_id: str = Field(default_factory=lambda: str(uuid4()))
+    event_ts_utc: datetime
+    ingested_at_utc: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    expires_at_utc: datetime
+    half_life_minutes: int = Field(..., ge=5, le=43200)
+    connector_name: str = Field(..., min_length=2, max_length=80)
+    kafka_topic: str = Field(..., min_length=3, max_length=100)
+    signal_pillar: str = Field(..., min_length=2, max_length=64)
+    event_key: str = Field(..., min_length=1, max_length=120)
+    city_id: str = Field(..., min_length=2, max_length=16)
+    pin_code: str = Field(..., min_length=3, max_length=16)
+    data_source: str = Field(..., min_length=2, max_length=80)
+    source_tag: Literal[
+        "LIVE_WEB",
+        "CALENDAR_GEO",
+        "LIVE_DOCKER_ML",
+        "LIVE_DOCKER_OPS",
+        "CAUSAL_SYNTHETIC",
+    ]
+    severity_score: float = Field(..., ge=0.0, le=1.0)
+    numeric_value: float
+    numeric_unit: str = Field(..., min_length=1, max_length=40)
+    headline_summary: str = Field(..., min_length=2, max_length=280)
+    affected_sections: list[str] = Field(default_factory=list)
+    section_deltas_json: str = Field(default="{}")
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    raw_json: str = Field(default="{}")
+
+    @field_validator("event_ts_utc", "ingested_at_utc", "expires_at_utc", mode="after")
+    @classmethod
+    def normalize_utc(cls, value: datetime) -> datetime:
+        return _ensure_utc(value)  # type: ignore[return-value]
+
+    @model_validator(mode="after")
+    def validate_expiry(self) -> SignalEnvelopeModel:
+        if self.expires_at_utc <= self.event_ts_utc:
+            raise ValueError("expires_at_utc must be strictly after event_ts_utc")
+        return self
+
+

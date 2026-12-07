@@ -14,23 +14,26 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
+from ingestion.base_connector import write_health_heartbeat
 from ingestion.kafka_utils import (
     GracefulShutdown,
     KafkaEventPublisher,
     fetch_json_with_retries,
 )
 from shared import load_pincodes_raw
+from shared.live_signal_collectors import extract_weather_momentum_from_open_meteo
 from shared.schemas import WeatherEvent
 
 logger = logging.getLogger("geosurge.weather_poller")
 
 WEATHER_TOPIC = "weather.raw.hourly"
+WEATHER_MOMENTUM_TOPIC = "signals.weather.momentum"
 OPEN_METEO_WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 OPEN_METEO_AQI_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 
 
 def build_open_meteo_params(pincodes: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Build single batched query param dicts covering all 30 coordinates."""
+    """Build single batched query param dicts covering all 30 coordinates (curr + 48h + past 7d)."""
     lats = ",".join(f"{pin['lat']:.4f}" for pin in pincodes)
     lons = ",".join(f"{pin['lon']:.4f}" for pin in pincodes)
 
@@ -39,6 +42,7 @@ def build_open_meteo_params(pincodes: list[dict[str, Any]]) -> tuple[dict[str, A
         "longitude": lons,
         "current": "temperature_2m,apparent_temperature,precipitation,rain,relative_humidity_2m,wind_speed_10m,weather_code",
         "hourly": "temperature_2m,apparent_temperature,precipitation,relative_humidity_2m,wind_speed_10m",
+        "past_days": 7,
         "forecast_days": 2,
         "timezone": "UTC",
     }
@@ -121,14 +125,18 @@ def parse_batched_open_meteo_responses(
         except Exception as exc:
             errors.append((f"Current weather parse failed for {pin_code}: {exc}", {"weather": w_obj, "aqi": a_obj}))
 
-        # 2. 48-hour forecast fan-out (is_forecast=True)
+        # 2. 48-hour forecast fan-out (is_forecast=True); skip past_days history slots for weather.raw.hourly
         w_hourly = w_obj.get("hourly") or {}
         a_hourly = a_obj.get("hourly") or {}
         w_times: list[str] = w_hourly.get("time") or []
         a_times: list[str] = a_hourly.get("time") or []
         a_index = {t: idx for idx, t in enumerate(a_times)}
 
-        for idx, ts_str in enumerate(w_times):
+        # Only emit last 48 slots when past_days=7 is included so weather.raw.hourly stays compact
+        start_idx = max(0, len(w_times) - 48) if len(w_times) > 48 else 0
+
+        for idx in range(start_idx, len(w_times)):
+            ts_str = w_times[idx]
             try:
                 a_idx = a_index.get(ts_str)
                 pm25 = (
@@ -170,13 +178,14 @@ def parse_batched_open_meteo_responses(
 
 
 def poll_once(publisher: KafkaEventPublisher, pincodes: list[dict[str, Any]]) -> dict[str, int]:
-    """Execute one batched poll cycle (1 Weather call + 1 AQI call for all 30 pins)."""
+    """Execute one batched poll cycle emitting both `weather.raw.hourly` and `signals.weather.momentum`."""
     import httpx
 
     weather_params, aqi_params = build_open_meteo_params(pincodes)
     timeout = httpx.Timeout(connect=5.0, read=10.0, write=5.0, pool=5.0)
     http_calls = 0
     published = 0
+    momentum_published = 0
     dlq_count = 0
 
     with httpx.Client(timeout=timeout) as client:
@@ -189,22 +198,27 @@ def poll_once(publisher: KafkaEventPublisher, pincodes: list[dict[str, Any]]) ->
             logger.error("Open-Meteo batched fetch failed: %s", exc)
             publisher.publish_dlq(
                 source_topic=WEATHER_TOPIC,
-                producer_service="weather_poller",
+                producer_service="geosurge-connector-weather",
                 error=exc,
                 raw_payload={"weather_url": OPEN_METEO_WEATHER_URL, "aqi_url": OPEN_METEO_AQI_URL},
             )
             publisher.flush()
-            return {"http_calls": http_calls, "published": 0, "dlq": 1}
+            write_health_heartbeat("geosurge-connector-weather", status="degraded")
+            return {"http_calls": http_calls, "published": 0, "momentum_published": 0, "dlq": 1}
 
+    now_utc = datetime.now(UTC)
     try:
-        raw_records, parse_errors = parse_batched_open_meteo_responses(pincodes, weather_resp, aqi_resp)
+        raw_records, parse_errors = parse_batched_open_meteo_responses(
+            pincodes, weather_resp, aqi_resp, issued_at_utc=now_utc
+        )
     except Exception as exc:
-        publisher.publish_dlq(WEATHER_TOPIC, "weather_poller", exc, {"error": "batched_length_mismatch"})
+        publisher.publish_dlq(WEATHER_TOPIC, "geosurge-connector-weather", exc, {"error": "batched_length_mismatch"})
         publisher.flush()
-        return {"http_calls": http_calls, "published": 0, "dlq": 1}
+        write_health_heartbeat("geosurge-connector-weather", status="degraded")
+        return {"http_calls": http_calls, "published": 0, "momentum_published": 0, "dlq": 1}
 
     for err_msg, raw_obj in parse_errors:
-        publisher.publish_dlq(WEATHER_TOPIC, "weather_poller", err_msg, raw_obj)
+        publisher.publish_dlq(WEATHER_TOPIC, "geosurge-connector-weather", err_msg, raw_obj)
         dlq_count += 1
 
     for raw in raw_records:
@@ -213,17 +227,36 @@ def poll_once(publisher: KafkaEventPublisher, pincodes: list[dict[str, Any]]) ->
             publisher.publish_model(WEATHER_TOPIC, key=event.pin_code, model=event)
             published += 1
         except Exception as exc:
-            publisher.publish_dlq(WEATHER_TOPIC, "weather_poller", exc, raw)
+            publisher.publish_dlq(WEATHER_TOPIC, "geosurge-connector-weather", exc, raw)
             dlq_count += 1
 
+    # Also emit versioned v1.0 SignalEnvelopes to `signals.weather.momentum` from the same batched fetch
+    try:
+        momentum_envelopes = extract_weather_momentum_from_open_meteo(
+            pincodes, weather_resp, aqi_resp, now_utc=now_utc
+        )
+        for env in momentum_envelopes:
+            publisher.publish_json(WEATHER_MOMENTUM_TOPIC, key=env.pin_code, payload=env.to_dict())
+            momentum_published += 1
+    except Exception as exc:
+        publisher.publish_dlq(WEATHER_MOMENTUM_TOPIC, "geosurge-connector-weather", exc, {"error": "momentum_extract"})
+        dlq_count += 1
+
     publisher.flush()
+    write_health_heartbeat("geosurge-connector-weather", status="healthy", published_total=published + momentum_published)
     logger.info(
-        "Weather poll complete: http_calls=%d (30 pins), published=%d, dlq=%d",
+        "Weather poll complete: http_calls=%d (30 pins), weather_raw=%d, momentum=%d, dlq=%d",
         http_calls,
         published,
+        momentum_published,
         dlq_count,
     )
-    return {"http_calls": http_calls, "published": published, "dlq": dlq_count}
+    return {
+        "http_calls": http_calls,
+        "published": published,
+        "momentum_published": momentum_published,
+        "dlq": dlq_count,
+    }
 
 
 def run_forever(shutdown: GracefulShutdown | None = None, once: bool = False) -> None:
@@ -231,7 +264,8 @@ def run_forever(shutdown: GracefulShutdown | None = None, once: bool = False) ->
     coord.register()
     interval_sec = int(os.getenv("WEATHER_POLL_INTERVAL_SEC", "900"))
     pincodes = load_pincodes_raw()
-    publisher = KafkaEventPublisher(client_id="geosurge-weather-poller")
+    publisher = KafkaEventPublisher(client_id="geosurge-connector-weather")
+    write_health_heartbeat("geosurge-connector-weather", status="starting")
 
     try:
         while not coord.is_stopping:
@@ -241,12 +275,12 @@ def run_forever(shutdown: GracefulShutdown | None = None, once: bool = False) ->
             coord.sleep(interval_sec)
     finally:
         publisher.flush(timeout=10.0)
-        logger.info("Weather poller flushed and stopped cleanly.")
+        logger.info("Weather connector flushed and stopped cleanly.")
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    parser = argparse.ArgumentParser(description="GeoSurge batched Open-Meteo Weather & AQI Poller")
+    parser = argparse.ArgumentParser(description="GeoSurge Isolated Weather & 6h/7d Momentum Connector")
     parser.add_argument("--once", action="store_true", help="Run a single batched poll cycle and exit")
     args = parser.parse_args()
     run_forever(once=args.once)

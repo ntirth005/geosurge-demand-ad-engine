@@ -9,9 +9,9 @@ import random
 import signal
 import threading
 import time
+from datetime import UTC, datetime
 from typing import Any
-
-from shared.schemas import DLQEvent
+from uuid import uuid4
 
 logger = logging.getLogger("geosurge.ingestion")
 
@@ -100,15 +100,32 @@ class KafkaEventPublisher:
         error_type = type(error).__name__ if isinstance(error, Exception) else "IngestionError"
         error_message = str(error)[:1900]
         raw_str = raw_payload if isinstance(raw_payload, str) else json.dumps(raw_payload, default=str)
-        dlq_event = DLQEvent(
-            source_topic=source_topic,
-            producer_service=producer_service,
-            error_type=error_type,
-            error_message=error_message,
-            raw_payload=raw_str[:8000],
-        )
         try:
-            self.publish_model(topic=DLQ_TOPIC, key=source_topic, model=dlq_event)
+            try:
+                from shared.schemas import DLQEvent
+
+                dlq_event = DLQEvent(
+                    source_topic=source_topic,
+                    producer_service=producer_service,
+                    error_type=error_type,
+                    error_message=error_message,
+                    raw_payload=raw_str[:8000],
+                )
+                self.publish_model(topic=DLQ_TOPIC, key=source_topic, model=dlq_event)
+            except ImportError:
+                self.publish_json(
+                    topic=DLQ_TOPIC,
+                    key=source_topic,
+                    payload={
+                        "error_id": str(uuid4()),
+                        "failed_at_utc": datetime.now(UTC).isoformat(),
+                        "source_topic": source_topic,
+                        "producer_service": producer_service,
+                        "error_type": error_type,
+                        "error_message": error_message,
+                        "raw_payload": raw_str[:8000],
+                    },
+                )
         except Exception as dlq_exc:  # pragma: no cover - defensive last resort
             logger.exception("Failed to emit DLQ record: %s", dlq_exc)
 
