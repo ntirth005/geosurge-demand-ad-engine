@@ -654,4 +654,165 @@ export interface DataSourceStatusRow {
   availability: string;
   kafka_topic: string;
   free_tier: string;
+  connector_container?: string;
 }
+
+/* --- Stage 3/4: 7-Pillar Live Signal Impact, Stream Inspector & 11-Connector Fleet --- */
+
+export type SignalSourceTag =
+  | 'LIVE_WEB'
+  | 'CALENDAR_GEO'
+  | 'LIVE_DOCKER_ML'
+  | 'LIVE_DOCKER_OPS'
+  | 'CAUSAL_SYNTHETIC';
+
+export interface PillarWaterfallItem {
+  pillar_id: string;
+  order: number;
+  label: string;
+  connector_name: string;
+  kafka_topic: string;
+  source_tag: SignalSourceTag;
+  data_source: string;
+  headline_summary: string;
+  numeric_value: number;
+  numeric_unit: string;
+  winner_delta_pts: number;
+  peak_signal_pts: number;
+  decay_pct: number;
+  age_minutes: number;
+  half_life_minutes: number;
+  is_veto: boolean;
+  is_auto_discovered: boolean;
+  event_count: number;
+}
+
+export interface StreamSignalEvent {
+  event_id: string;
+  schema_version: string;
+  connector_name: string;
+  kafka_topic: string;
+  signal_pillar: string;
+  pillar_label: string;
+  event_key: string;
+  city_id: string;
+  pin_code: string;
+  data_source: string;
+  source_tag: SignalSourceTag;
+  severity_score: number;
+  numeric_value: number;
+  numeric_unit: string;
+  headline_summary: string;
+  target_section: string;
+  top_delta_pts: number;
+  effective_deltas: Record<string, number>;
+  decay_pct: number;
+  age_minutes: number;
+  half_life_minutes: number;
+  event_ts_utc: string;
+  ingested_at_utc: string;
+  expires_at_utc: string;
+  is_expired: boolean;
+}
+
+export interface SevenPillarRankedSection {
+  sku_category: string;
+  blended_score: number;
+  raw_score: number;
+  is_vetoed: boolean;
+  pillar_points: Record<string, number>;
+}
+
+export interface ConclusionDiff {
+  has_active_overrides: boolean;
+  winner_changed: boolean;
+  baseline_winner_section: string;
+  current_winner_section: string;
+  baseline_winner_score: number;
+  current_winner_score: number;
+  score_delta: number;
+  baseline_demand_lift_pct: number;
+  current_demand_lift_pct: number;
+  demand_lift_delta_pct: number;
+  baseline_budget_multiplier: number;
+  current_budget_multiplier: number;
+  budget_multiplier_delta: number;
+  deciding_pillar: string;
+  circuit_breaker_triggered: boolean;
+}
+
+export interface SimulationPreset {
+  preset_id: string;
+  label: string;
+  pillar_id: string;
+  connector_name: string;
+  source_tag: SignalSourceTag;
+  description: string;
+}
+
+export interface ConnectorRegistryEntry {
+  connector_id: string;
+  container_name: string;
+  status_type: string;
+  archetype: string;
+  provider: string;
+  kafka_topics: string[];
+  cadence_sec: number;
+  cadence_label: string;
+  half_life_minutes: number;
+  source_tag: SignalSourceTag;
+  pillar_id: string;
+  pillar_label: string;
+  mem_limit: string;
+}
+
+export interface SevenPillarImpactResponse {
+  schema_version: string;
+  pin_code: string;
+  city_id: string;
+  zone_name: string;
+  cohort: Cohort;
+  evaluated_at_utc: string;
+  pipeline_mode: 'docker_clickhouse_live' | 'live_web_collectors_direct' | string;
+  winner_section: string;
+  winner_score: number;
+  runner_up_section: string | null;
+  runner_up_score: number;
+  demand_lift_pct: number;
+  budget_multiplier: number;
+  deciding_pillar: string;
+  circuit_breaker_triggered: boolean;
+  vetoed_sections: string[];
+  active_overrides: string[];
+  pillar_waterfall: PillarWaterfallItem[];
+  ranked_sections: SevenPillarRankedSection[];
+  stream_events: StreamSignalEvent[];
+  connector_count: number;
+  feed_refresh_meta?: {
+    refreshed_at_utc: string;
+    total_envelopes: number;
+    source_tag_counts: Record<string, number>;
+    pillar_counts: Record<string, number>;
+  };
+  conclusion_diff: ConclusionDiff;
+  available_presets: SimulationPreset[];
+  connector_registry: ConnectorRegistryEntry[];
+}
+
+export interface RefreshLiveSignalsResponse {
+  status: string;
+  refreshed_at_utc: string;
+  total_envelopes: number;
+  source_tag_counts: Record<string, number>;
+  pillar_counts: Record<string, number>;
+  seven_pillar?: SevenPillarImpactResponse;
+}
+
+export interface SimulateSignalResponse {
+  status: string;
+  pin_code: string;
+  preset_id?: string;
+  override_label?: string;
+  seven_pillar: SevenPillarImpactResponse;
+}
+

@@ -17,6 +17,7 @@ import type {
   PinAssortmentResponse,
   PinHeatmapRow,
   SandboxCampaign,
+  SevenPillarImpactResponse,
   SystemHealthResponse,
   WebhookAuditItem,
 } from './lib/types.ts';
@@ -44,10 +45,14 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [simulating, setSimulating] = useState<boolean>(false);
 
-  // Preview Strategic Planner + 7-Factor Assortment state
+  // Preview Strategic Planner + 7-Factor Assortment + 7-Pillar Live Signal state
   const [metroItems, setMetroItems] = useState<PinAssortmentResponse[]>([]);
   const [pinDetail, setPinDetail] = useState<PinAssortmentResponse | null>(null);
   const [dataSources, setDataSources] = useState<DataSourceStatusRow[]>([]);
+  const [sevenPillar, setSevenPillar] = useState<SevenPillarImpactResponse | null>(null);
+  const [sevenPillarLoading, setSevenPillarLoading] = useState<boolean>(false);
+  const [refreshingSignals, setRefreshingSignals] = useState<boolean>(false);
+  const [injectingPresetId, setInjectingPresetId] = useState<string | null>(null);
 
   // Streamlit Command Center Real-Data state
   const [health, setHealth] = useState<SystemHealthResponse | null>(null);
@@ -66,11 +71,20 @@ export default function App() {
   const [launching, setLaunching] = useState<boolean>(false);
 
   const loadPinDetail = useCallback(async (pinCode: string) => {
+    setSevenPillarLoading(true);
     try {
-      const detail = await apiClient.getPinSignals(pinCode);
+      const [detail, impact] = await Promise.all([
+        apiClient.getPinSignals(pinCode),
+        apiClient.getSevenPillarImpact(pinCode).catch(() => null),
+      ]);
       setPinDetail(detail);
+      if (impact) {
+        setSevenPillar(impact);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load pin strategic brief.');
+    } finally {
+      setSevenPillarLoading(false);
     }
   }, []);
 
@@ -179,6 +193,50 @@ export default function App() {
   const handlePinChange = (pinCode: string) => {
     setSelectedPinCode(pinCode);
     void loadPinDetail(pinCode);
+  };
+
+  const handleRefreshLiveSignals = async () => {
+    setRefreshingSignals(true);
+    setErrorMsg('');
+    try {
+      const res = await apiClient.refreshLiveSignals(selectedPinCode);
+      if (res.seven_pillar) {
+        setSevenPillar(res.seven_pillar);
+      } else {
+        const fresh = await apiClient.getSevenPillarImpact(selectedPinCode);
+        setSevenPillar(fresh);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to refresh live web signals.');
+    } finally {
+      setRefreshingSignals(false);
+    }
+  };
+
+  const handleInjectSignalPreset = async (presetId: string) => {
+    setInjectingPresetId(presetId);
+    setErrorMsg('');
+    try {
+      const res = await apiClient.simulateSignal({ pin_code: selectedPinCode, preset_id: presetId });
+      setSevenPillar(res.seven_pillar);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Signal injection failed.');
+    } finally {
+      setInjectingPresetId(null);
+    }
+  };
+
+  const handleResetSignalPresets = async () => {
+    setInjectingPresetId('__reset__');
+    setErrorMsg('');
+    try {
+      const res = await apiClient.simulateSignal({ pin_code: selectedPinCode, reset: true });
+      setSevenPillar(res.seven_pillar);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to reset live signals.');
+    } finally {
+      setInjectingPresetId(null);
+    }
   };
 
   const handleSimulate = async (payload: {
@@ -441,9 +499,16 @@ export default function App() {
             launchedCampaign={currentLaunchedCampaign}
             launching={launching}
             simulating={simulating}
+            sevenPillar={sevenPillar}
+            sevenPillarLoading={sevenPillarLoading}
+            refreshingSignals={refreshingSignals}
+            injectingPresetId={injectingPresetId}
             onSelectPin={handlePinChange}
             onOpenApprovals={() => setActiveView('rules')}
             onLaunchOrPause={handleLaunchOrPause}
+            onRefreshLiveSignals={handleRefreshLiveSignals}
+            onInjectSignalPreset={handleInjectSignalPreset}
+            onResetSignalPresets={handleResetSignalPresets}
             onSimulate={handleSimulate}
           />
         )}

@@ -5,10 +5,12 @@ import type {
   LaunchedCampaign,
   PinAssortmentResponse,
   PinHeatmapRow,
+  SevenPillarImpactResponse,
 } from '../lib/types.ts';
 import { ExecutiveRollupBar } from './ExecutiveRollupBar.tsx';
 import { SellerImpactSimulator } from './SellerImpactSimulator.tsx';
 import { SellerOpsAlertCenter } from './SellerOpsAlertCenter.tsx';
+import { SignalImpactWorkspace } from './SignalImpactWorkspace.tsx';
 import { StatusText } from './StatusText.tsx';
 
 interface StrategicBriefViewProps {
@@ -19,9 +21,16 @@ interface StrategicBriefViewProps {
   launchedCampaign: LaunchedCampaign | null;
   launching: boolean;
   simulating: boolean;
+  sevenPillar: SevenPillarImpactResponse | null;
+  sevenPillarLoading: boolean;
+  refreshingSignals: boolean;
+  injectingPresetId: string | null;
   onSelectPin: (pinCode: string) => void;
   onOpenApprovals: () => void;
   onLaunchOrPause: (action: 'LAUNCH' | 'PAUSE', variant: 'A' | 'B') => Promise<void>;
+  onRefreshLiveSignals: () => Promise<void>;
+  onInjectSignalPreset: (presetId: string) => Promise<void>;
+  onResetSignalPresets: () => Promise<void>;
   onSimulate: (payload: {
     pin_code: string;
     reset?: boolean;
@@ -70,9 +79,16 @@ export const StrategicBriefView: React.FC<StrategicBriefViewProps> = ({
   launchedCampaign,
   launching,
   simulating,
+  sevenPillar,
+  sevenPillarLoading,
+  refreshingSignals,
+  injectingPresetId,
   onSelectPin,
   onOpenApprovals,
   onLaunchOrPause,
+  onRefreshLiveSignals,
+  onInjectSignalPreset,
+  onResetSignalPresets,
   onSimulate,
 }) => {
   const [horizon, setHorizon] = useState<'now_48h' | 'week_1' | 'month_1'>('now_48h');
@@ -290,7 +306,10 @@ export const StrategicBriefView: React.FC<StrategicBriefViewProps> = ({
               <span className="text-ink-muted">(0 pts from synthetic POS/WMS/clickstream)</span>
             </span>
             <div className="flex items-center gap-3 font-sans">
-              <a href="#seller-alerts" className="font-semibold text-accent no-underline hover:underline">
+              <a href="#signal-impact" className="font-semibold text-accent no-underline hover:underline">
+                7-Pillar Impact &amp; Stream ↓
+              </a>
+              <a href="#seller-alerts" className="font-semibold text-ink-secondary no-underline hover:text-ink hover:underline">
                 Team Alerts &amp; Launch ↓
               </a>
               <a href="#sales-impact-simulator" className="font-semibold text-ink-secondary no-underline hover:text-ink hover:underline">
@@ -388,6 +407,17 @@ export const StrategicBriefView: React.FC<StrategicBriefViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* 1.25 Real-Time 7-Pillar Signal Impact, Conclusion Diff & 11-Connector Stream Inspector */}
+      <SignalImpactWorkspace
+        data={sevenPillar}
+        loading={sevenPillarLoading}
+        refreshing={refreshingSignals}
+        injectingPresetId={injectingPresetId}
+        onRefreshLive={onRefreshLiveSignals}
+        onInjectPreset={onInjectSignalPreset}
+        onResetSignals={onResetSignalPresets}
+      />
 
       {/* 1.5 Live Seller & Ops Notification Center + Approve & Launch */}
       <SellerOpsAlertCenter

@@ -7,8 +7,11 @@ import type {
   IncrementalityResponse,
   PendingBoostApproval,
   PinAssortmentResponse,
+  RefreshLiveSignalsResponse,
   RuleEvaluateSummary,
   SandboxCampaign,
+  SevenPillarImpactResponse,
+  SimulateSignalResponse,
   SystemHealthResponse,
   WebhookAuditItem,
   WebhookLogsResponse,
@@ -115,6 +118,28 @@ export const apiClient = {
     requestJson<PinAssortmentResponse>(
       `/api/v1/assortment/signals/${encodeURIComponent(pinCode)}`
     ),
+
+  getSevenPillarImpact: (pinCode: string) =>
+    requestJson<SevenPillarImpactResponse>(
+      `/api/v1/assortment/seven-pillar/${encodeURIComponent(pinCode)}`
+    ),
+
+  refreshLiveSignals: (pinCode?: string) =>
+    requestJson<RefreshLiveSignalsResponse>('/api/v1/assortment/refresh-live-signals', {
+      method: 'POST',
+      body: JSON.stringify(pinCode ? { pin_code: pinCode } : {}),
+    }),
+
+  simulateSignal: (payload: {
+    pin_code: string;
+    preset_id?: string;
+    target_section?: string;
+    reset?: boolean;
+  }) =>
+    requestJson<SimulateSignalResponse>('/api/v1/assortment/simulate-signal', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getDataSources: async (): Promise<DataSourceStatusRow[]> => {
     const raw = await requestJson<DataSourceStatusRow[] | { sources: DataSourceStatusRow[] }>(
