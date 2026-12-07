@@ -1,13 +1,16 @@
 """Job 1: Continuous Kafka -> Apache Iceberg 1.12.0 Bronze Structured Streaming.
 
-Runs three independent Structured Streaming queries inside a single PySpark 4.1.4 JVM driver
+Runs four independent Structured Streaming queries inside a single PySpark 4.1.4 JVM driver
 (avoiding multi-stream watermark deadlocks per Guardrail #3 & ADR-03):
   1. `weather.raw.hourly` -> `geosurge_lake.bronze.weather_raw`
   2. `events.local.feed`  -> `geosurge_lake.bronze.events_raw`
   3. `orders.pos.stream`  -> `geosurge_lake.bronze.pos_orders`
+  4. `signals.*` (regex)  -> `geosurge_lake.bronze.signal_events_raw`
 
-Every stream preserves `raw_json` for replay, sets `ingested_at_utc` in UTC, uses
-`trigger(processingTime="15 seconds")`, and persists checkpoints to SeaweedFS S3.
+Query 4 uses Kafka `subscribePattern = "signals\\..*"` so every current and future
+`signals.<domain>` connector topic lands automatically in Iceberg Bronze with zero
+Spark code edits. Every stream preserves `raw_json` for replay, sets `ingested_at_utc`
+in UTC, uses `trigger(processingTime="15 seconds")`, and persists checkpoints.
 """
 
 from __future__ import annotations
@@ -18,11 +21,10 @@ import signal
 import sys
 from typing import Any
 
-from lakehouse.spark_session import build_spark_session, init_iceberg_tables
-
 logger = logging.getLogger("geosurge.lakehouse.bronze")
 
 PROCESSING_TIME = "15 seconds"
+SIGNALS_TOPIC_PATTERN = r"signals\..*"
 
 
 def _kafka_read_stream(spark: Any, bootstrap_servers: str, topic: str, starting_offsets: str) -> Any:
@@ -38,13 +40,35 @@ def _kafka_read_stream(spark: Any, bootstrap_servers: str, topic: str, starting_
     )
 
 
+def _kafka_read_pattern_stream(
+    spark: Any,
+    bootstrap_servers: str,
+    topic_pattern: str,
+    starting_offsets: str,
+) -> Any:
+    return (
+        spark.readStream.format("kafka")
+        .option("kafka.bootstrap.servers", bootstrap_servers)
+        .option("subscribePattern", topic_pattern)
+        .option("startingOffsets", starting_offsets)
+        .option("failOnDataLoss", "false")
+        .load()
+        .selectExpr(
+            "CAST(topic AS STRING) AS kafka_topic",
+            "CAST(key AS STRING) AS kafka_key",
+            "CAST(value AS STRING) AS raw_json",
+        )
+        .filter("raw_json IS NOT NULL")
+    )
+
+
 def start_bronze_streams(
     spark: Any,
     bootstrap_servers: str,
     checkpoint_base: str,
     starting_offsets: str = "earliest",
 ) -> list[Any]:
-    """Start the 3 independent Kafka -> Iceberg Bronze streaming queries."""
+    """Start the 4 independent Kafka -> Iceberg Bronze streaming queries."""
     from pyspark.sql import functions as F
     from pyspark.sql.types import (
         BooleanType,
@@ -104,6 +128,34 @@ def start_bronze_streams(
             StructField("item_count", IntegerType(), True),
             StructField("active_ad_multiplier", DoubleType(), True),
             StructField("is_simulated", BooleanType(), True),
+        ]
+    )
+
+    # Unified schema supporting v1.0 SignalEnvelope AND legacy signals.* payloads
+    signal_envelope_schema = StructType(
+        [
+            StructField("schema_version", StringType(), True),
+            StructField("event_id", StringType(), True),
+            StructField("event_ts_utc", StringType(), True),
+            StructField("ts_utc", StringType(), True),
+            StructField("ingested_at_utc", StringType(), True),
+            StructField("expires_at_utc", StringType(), True),
+            StructField("half_life_minutes", IntegerType(), True),
+            StructField("connector_name", StringType(), True),
+            StructField("signal_pillar", StringType(), True),
+            StructField("event_key", StringType(), True),
+            StructField("city_id", StringType(), True),
+            StructField("pin_code", StringType(), True),
+            StructField("data_source", StringType(), True),
+            StructField("source", StringType(), True),
+            StructField("source_tag", StringType(), True),
+            StructField("severity_score", DoubleType(), True),
+            StructField("numeric_value", DoubleType(), True),
+            StructField("numeric_unit", StringType(), True),
+            StructField("headline_summary", StringType(), True),
+            StructField("affected_sections_json", StringType(), True),
+            StructField("section_deltas_json", StringType(), True),
+            StructField("confidence", DoubleType(), True),
         ]
     )
 
@@ -203,11 +255,81 @@ def start_bronze_streams(
         .toTable("geosurge_lake.bronze.pos_orders")
     )
 
-    logger.info("Started 3 Bronze streaming queries (weather, events, orders) with trigger=%s", PROCESSING_TIME)
-    return [q_weather, q_events, q_orders]
+    # 4. Unified Auto-Discovered Signals Stream (`signals.*`) -> geosurge_lake.bronze.signal_events_raw
+    derived_pillar = F.regexp_replace(
+        F.regexp_replace(F.col("kafka_topic"), r"^signals\.", ""),
+        r"\.",
+        "_",
+    )
+    derived_event_ts = F.coalesce(
+        F.to_timestamp(F.col("parsed.event_ts_utc")),
+        F.to_timestamp(F.col("parsed.ts_utc")),
+        F.current_timestamp(),
+    )
+    derived_ingested_ts = F.coalesce(
+        F.to_timestamp(F.col("parsed.ingested_at_utc")),
+        F.current_timestamp(),
+    )
+    signals_df = (
+        _kafka_read_pattern_stream(spark, bootstrap_servers, SIGNALS_TOPIC_PATTERN, starting_offsets)
+        .withColumn("parsed", F.from_json(F.col("raw_json"), signal_envelope_schema))
+        .select(
+            F.coalesce(F.col("parsed.schema_version"), F.lit("1.0")).alias("schema_version"),
+            F.coalesce(F.col("parsed.event_id"), F.sha2(F.col("raw_json"), 256)).alias("event_id"),
+            derived_event_ts.alias("event_ts_utc"),
+            derived_ingested_ts.alias("ingested_at_utc"),
+            F.coalesce(
+                F.to_timestamp(F.col("parsed.expires_at_utc")),
+                F.expr("current_timestamp() + INTERVAL 3 HOURS"),
+            ).alias("expires_at_utc"),
+            F.coalesce(F.col("parsed.half_life_minutes"), F.lit(60)).cast("int").alias("half_life_minutes"),
+            F.coalesce(
+                F.col("parsed.connector_name"),
+                F.concat(F.lit("geosurge-connector-"), F.regexp_replace(derived_pillar, "_", "-")),
+            ).alias("connector_name"),
+            F.col("kafka_topic"),
+            F.coalesce(F.col("parsed.signal_pillar"), derived_pillar).alias("signal_pillar"),
+            F.coalesce(
+                F.col("parsed.event_key"),
+                F.col("parsed.event_id"),
+                F.col("kafka_key"),
+                F.sha2(F.col("raw_json"), 256),
+            ).alias("event_key"),
+            F.coalesce(F.col("parsed.city_id"), F.lit("unknown")).alias("city_id"),
+            F.coalesce(F.col("parsed.pin_code"), F.lit("CITY_WIDE")).alias("pin_code"),
+            F.coalesce(F.col("parsed.data_source"), F.col("parsed.source"), F.col("kafka_topic")).alias("data_source"),
+            F.coalesce(F.col("parsed.source_tag"), F.lit("LIVE_DOCKER_OPS")).alias("source_tag"),
+            F.coalesce(F.col("parsed.severity_score"), F.lit(0.5)).cast("double").alias("severity_score"),
+            F.coalesce(F.col("parsed.numeric_value"), F.lit(0.0)).cast("double").alias("numeric_value"),
+            F.coalesce(F.col("parsed.numeric_unit"), F.lit("score")).alias("numeric_unit"),
+            F.coalesce(F.col("parsed.headline_summary"), F.col("kafka_topic")).alias("headline_summary"),
+            F.coalesce(F.col("parsed.affected_sections_json"), F.lit("[]")).alias("affected_sections_json"),
+            F.coalesce(F.col("parsed.section_deltas_json"), F.lit("{}")).alias("section_deltas_json"),
+            F.coalesce(F.col("parsed.confidence"), F.lit(0.75)).cast("double").alias("confidence"),
+            F.col("raw_json"),
+        )
+    )
+    q_signals = (
+        signals_df.writeStream.format("iceberg")
+        .outputMode("append")
+        .queryName("bronze-signals-all")
+        .trigger(processingTime=PROCESSING_TIME)
+        .option("checkpointLocation", f"{checkpoint_base.rstrip('/')}/signals/")
+        .option("fanout-enabled", "true")
+        .toTable("geosurge_lake.bronze.signal_events_raw")
+    )
+
+    logger.info(
+        "Started 4 Bronze streaming queries (weather, events, orders, signals.* regex=%s) with trigger=%s",
+        SIGNALS_TOPIC_PATTERN,
+        PROCESSING_TIME,
+    )
+    return [q_weather, q_events, q_orders, q_signals]
 
 
 def main() -> None:
+    from lakehouse.spark_session import build_spark_session, init_iceberg_tables
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     bootstrap_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
     s3_bucket = os.getenv("S3_BUCKET", "geosurge-warehouse")
@@ -240,3 +362,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

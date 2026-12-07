@@ -19,4 +19,7 @@ RUN useradd --create-home --shell /bin/bash geosurge \
 
 USER geosurge
 
-CMD ["python", "-m", "ingestion.runner"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD python -c "import os, sys, time; p='/tmp/connector.healthy'; sys.exit(0 if os.path.exists(p) and (time.time()-os.path.getmtime(p))<1800 else 1)"
+
+CMD ["python", "-m", "ingestion.connector_main", "--connector", "weather"]

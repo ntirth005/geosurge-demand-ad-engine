@@ -20,6 +20,35 @@ PARTITION BY toYYYYMM(minute_utc)
 ORDER BY (city_id, pin_code, cohort, minute_utc)
 TTL minute_utc + INTERVAL 14 DAY;
 
+-- 1b. Hot-path 7-pillar (+ future auto-discovered `signals.*`) live serving table (< 10s latency)
+CREATE TABLE IF NOT EXISTS geosurge_olap.live_pillar_signals (
+    schema_version LowCardinality(String),
+    event_id String,
+    event_ts_utc DateTime('UTC'),
+    ingested_at_utc DateTime('UTC'),
+    expires_at_utc DateTime('UTC'),
+    half_life_minutes UInt32,
+    connector_name LowCardinality(String),
+    kafka_topic LowCardinality(String),
+    signal_pillar LowCardinality(String),
+    event_key String,
+    city_id LowCardinality(String),
+    pin_code LowCardinality(String),
+    data_source LowCardinality(String),
+    source_tag LowCardinality(String),
+    severity_score Float32,
+    numeric_value Float64,
+    numeric_unit LowCardinality(String),
+    headline_summary String,
+    affected_sections_json String,
+    section_deltas_json String,
+    confidence Float32,
+    raw_json String
+) ENGINE = ReplacingMergeTree(ingested_at_utc)
+PARTITION BY toYYYYMM(ingested_at_utc)
+ORDER BY (city_id, pin_code, signal_pillar, event_key)
+TTL ingested_at_utc + INTERVAL 14 DAY;
+
 -- 2. Frozen Integration Contract #1: Forecasting writes -> Backend reads
 CREATE TABLE IF NOT EXISTS geosurge_olap.gold_demand_scores (
     city_id LowCardinality(String),

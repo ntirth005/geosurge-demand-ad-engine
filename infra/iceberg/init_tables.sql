@@ -65,6 +65,34 @@ CREATE TABLE IF NOT EXISTS geosurge_lake.bronze.pos_orders (
 PARTITIONED BY (days(event_ts_utc), city_id)
 TBLPROPERTIES ('format-version'='2', 'write.parquet.compression-codec'='zstd');
 
+-- BRONZE UNIFIED SIGNALS: Auto-discovered `signals.*` Kafka topics (v1.0 SignalEnvelope + legacy streams)
+CREATE TABLE IF NOT EXISTS geosurge_lake.bronze.signal_events_raw (
+    schema_version STRING,
+    event_id STRING,
+    event_ts_utc TIMESTAMP,
+    ingested_at_utc TIMESTAMP,
+    expires_at_utc TIMESTAMP,
+    half_life_minutes INT,
+    connector_name STRING,
+    kafka_topic STRING,
+    signal_pillar STRING,
+    event_key STRING,
+    city_id STRING,
+    pin_code STRING,
+    data_source STRING,
+    source_tag STRING,
+    severity_score DOUBLE,
+    numeric_value DOUBLE,
+    numeric_unit STRING,
+    headline_summary STRING,
+    affected_sections_json STRING,
+    section_deltas_json STRING,
+    confidence DOUBLE,
+    raw_json STRING
+) USING iceberg
+PARTITIONED BY (days(event_ts_utc), signal_pillar)
+TBLPROPERTIES ('format-version'='2', 'write.parquet.compression-codec'='zstd');
+
 -- SILVER: Deduplicated, hourly conformed spatio-temporal spine
 CREATE TABLE IF NOT EXISTS geosurge_lake.silver.spatiotemporal_hourly (
     pin_code STRING,
